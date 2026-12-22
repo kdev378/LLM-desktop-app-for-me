@@ -3,6 +3,8 @@ import {
   SearchError,
   WebError,
   createSearchProvider,
+  describeWebEnable,
+  diagnoseWeb,
   fetchPage,
   htmlToText,
   type WebSettings,
@@ -112,47 +114,7 @@ export async function webFetch(
 
 export async function webDoctor(opts: GlobalOptions): Promise<void> {
   const ctx = await createContext(opts);
-  const w = ctx.config.web;
-  const rows: Array<{ item: string; ok: boolean | null; detail: string; hint?: string }> = [];
-  rows.push({
-    item: 'モデルへ渡すか',
-    ok: w.enabled ? true : null,
-    detail: w.enabled
-      ? `有効（検索の承認: ${w.consent === 'perRun' ? '実行ごとに最初の1回' : '聞かない'}）`
-      : '無効（akari web enable で有効にする）',
-  });
-  try {
-    const p = await createSearchProvider(w, ctx.root);
-    try {
-      const r = await p.search('Akari web doctor', 1);
-      rows.push({
-        item: '検索',
-        ok: true,
-        detail: `${p.label} から ${r.length} 件の結果が返りました`,
-      });
-    } catch (err) {
-      const e = err as SearchError;
-      rows.push({
-        item: '検索',
-        ok: false,
-        detail: `${p.label}: ${e.message}`,
-        ...(e.hint ? { hint: e.hint } : {}),
-      });
-    }
-  } catch (err) {
-    const e = err as SearchError;
-    rows.push({ item: '検索', ok: false, detail: e.message, ...(e.hint ? { hint: e.hint } : {}) });
-  }
-  rows.push({
-    item: '取得',
-    ok: null,
-    detail:
-      `この PC から直接取りに行きます（プロキシは使いません）。上限 ${Math.round(w.fetch.maxBytes / 1024)}KB・` +
-      `${w.fetch.timeoutMs / 1000}秒・リダイレクト ${w.fetch.maxRedirects} 回。` +
-      (w.fetch.privateHosts.length
-        ? `内部でも許すホスト: ${w.fetch.privateHosts.join(', ')}`
-        : '内部のアドレスは取りません'),
-  });
+  const rows = await diagnoseWeb(ctx.config.web, ctx.root);
   if (ctx.json) {
     out(JSON.stringify(rows));
   } else {
@@ -168,21 +130,7 @@ export async function webDoctor(opts: GlobalOptions): Promise<void> {
 export async function webEnable(opts: GlobalOptions & { yes?: boolean }): Promise<void> {
   const ctx = await createContext(opts);
   const w = ctx.config.web;
-  const dest =
-    w.search.provider === 'searxng'
-      ? `SearXNG（${w.search.url}）。あなたが立てたサーバで、そこから先の検索エンジンへ送られます`
-      : 'Tavily（https://api.tavily.com）。外部の会社のサービスです';
-  process.stderr.write(
-    [
-      'Web 検索とページ取得を、モデルの道具として渡します。',
-      `- 検索語の送り先: ${dest}`,
-      '- ページは、この PC からそのサイトへ直接取りに行きます（この PC・社内などの内部のアドレスは取りません）',
-      `- 承認: 検索は${w.consent === 'perRun' ? '実行ごとに最初の1回、送る検索語を見せて聞きます' : '聞きません（検索語は毎回表示します）'}。` +
-        'ページの取得は、権限が full でなければ URL を見せて聞きます',
-      '- 取ってきた中身には、モデルを騙そうとする文章が混ざりうるため、ファイルの書き込みとコマンドの承認は外しません',
-      '',
-    ].join('\n'),
-  );
+  process.stderr.write([...describeWebEnable(w), ''].join('\n'));
   if (!opts.yes) {
     if (!isInteractive())
       throw new ExitError(

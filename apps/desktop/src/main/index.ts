@@ -31,6 +31,16 @@ import {
   asProbeRequest,
 } from './settings.js';
 import {
+  ToolSettings,
+  asMcpAdd,
+  asMcpConsent,
+  asMcpPreviewRequest,
+  asMcpUpdate,
+  asMemoryInput,
+  asWebInput,
+  asWebUpdate,
+} from './settings-tools.js';
+import {
   APP_ENTRY,
   APP_SCHEME,
   CONTENT_SECURITY_POLICY,
@@ -129,7 +139,7 @@ async function main(): Promise<void> {
   await app.whenReady();
   restrictSession(logger);
   registerAppProtocol(logger);
-  registerIpc(chat, settings, logger);
+  registerIpc(chat, settings, new ToolSettings(root, logger), logger);
   mainWindow = createWindow(config?.ui.theme ?? 'system');
 
   app.on('activate', () => {
@@ -225,7 +235,12 @@ function registerAppProtocol(logger: Logger): void {
  * 画面から呼べる関数。チャンネルは CHANNELS の一覧だけ。
  * 送り主が自分の画面（akari://app/）でなければ断る。引数は信用せず、ここで形を確かめる。
  */
-function registerIpc(chat: ChatService, settings: SettingsService, logger: Logger): void {
+function registerIpc(
+  chat: ChatService,
+  settings: SettingsService,
+  tools: ToolSettings,
+  logger: Logger,
+): void {
   const handle = <T>(
     channel: string,
     fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T> | T,
@@ -288,6 +303,19 @@ function registerIpc(chat: ChatService, settings: SettingsService, logger: Logge
   handle(CHANNELS.listModels, (_e, raw) => settings.listModels(asModelListRequest(raw)));
   handle(CHANNELS.probeEndpoint, (_e, raw) => settings.probe(asProbeRequest(raw)));
   handle(CHANNELS.setAppearance, (_e, raw) => settings.setAppearance(asAppearance(raw)));
+  // MCP・Web・記憶（P7c-2）。変えたら設定全体を返す
+  const then = (p: Promise<void>) => p.then(() => settings.view());
+  handle(CHANNELS.mcpPreview, (_e, raw) => tools.mcpPreview(asMcpPreviewRequest(raw)));
+  handle(CHANNELS.mcpAdd, (_e, raw) => then(tools.mcpAdd(asMcpAdd(raw))));
+  handle(CHANNELS.mcpConsent, (_e, raw) => then(tools.mcpConsent(asMcpConsent(raw))));
+  handle(CHANNELS.mcpUpdate, (_e, raw) => then(tools.mcpUpdate(asMcpUpdate(raw))));
+  handle(CHANNELS.mcpRemove, (_e, id) => then(tools.mcpRemove(asString(id, 64))));
+  handle(CHANNELS.mcpCheck, (_e, id) => tools.mcpCheck(asString(id, 64)));
+  handle(CHANNELS.webPreview, (_e, raw) => tools.webPreview(asWebInput(raw)));
+  handle(CHANNELS.webUpdate, (_e, raw) => then(tools.webUpdate(asWebUpdate(raw))));
+  handle(CHANNELS.webCheck, () => tools.webCheck());
+  handle(CHANNELS.memoryUpdate, (_e, raw) => then(tools.memoryUpdate(asMemoryInput(raw))));
+  handle(CHANNELS.builtinStatus, () => tools.builtinStatus());
   handle(CHANNELS.exportDiagnostics, async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');

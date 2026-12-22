@@ -4,6 +4,8 @@ import type {
   ChatEvent,
   EndpointInput,
   KeyInput,
+  McpInput,
+  WebInput,
   CHANNELS as ChannelList,
 } from '../shared/api.js';
 
@@ -36,6 +38,17 @@ const CH: typeof ChannelList = {
   probeEndpoint: 'akari:settings:probe',
   setAppearance: 'akari:settings:appearance',
   exportDiagnostics: 'akari:settings:export-diagnostics',
+  mcpPreview: 'akari:settings:mcp-preview',
+  mcpAdd: 'akari:settings:mcp-add',
+  mcpConsent: 'akari:settings:mcp-consent',
+  mcpUpdate: 'akari:settings:mcp-update',
+  mcpRemove: 'akari:settings:mcp-remove',
+  mcpCheck: 'akari:settings:mcp-check',
+  webPreview: 'akari:settings:web-preview',
+  webUpdate: 'akari:settings:web-update',
+  webCheck: 'akari:settings:web-check',
+  memoryUpdate: 'akari:settings:memory-update',
+  builtinStatus: 'akari:settings:builtin-status',
 };
 
 const { contextBridge, ipcRenderer } = electron;
@@ -47,6 +60,23 @@ const keyInput = (k: KeyInput): KeyInput =>
     : k.mode === 'env'
       ? { mode: 'env', varName: k.varName }
       : { mode: k.mode };
+const mcpInput = (i: McpInput): McpInput =>
+  i.transport === 'stdio'
+    ? {
+        transport: 'stdio',
+        name: i.name,
+        command: i.command,
+        args: Array.isArray(i.args) ? [...i.args] : i.args,
+        trust: i.trust,
+      }
+    : { transport: 'http', name: i.name, url: i.url, bearerEnv: i.bearerEnv, trust: i.trust };
+const webInput = (i: WebInput): WebInput => ({
+  enabled: i.enabled,
+  consent: i.consent,
+  provider: i.provider,
+  searxngUrl: i.searxngUrl,
+  tavilyKey: keyInput(i.tavilyKey),
+});
 const endpointInput = (i: EndpointInput): EndpointInput => ({
   name: i.name,
   baseUrl: i.baseUrl,
@@ -106,6 +136,31 @@ const api: AkariApi = {
       fontScale: patch.fontScale,
     }),
   exportDiagnostics: () => ipcRenderer.invoke(CH.exportDiagnostics),
+  mcpPreview: (req) =>
+    ipcRenderer.invoke(
+      CH.mcpPreview,
+      'id' in req ? { id: req.id } : { input: mcpInput(req.input) },
+    ),
+  mcpAdd: (req) =>
+    ipcRenderer.invoke(CH.mcpAdd, { input: mcpInput(req.input), fingerprint: req.fingerprint }),
+  mcpConsent: (req) =>
+    ipcRenderer.invoke(CH.mcpConsent, { id: req.id, fingerprint: req.fingerprint }),
+  mcpUpdate: (req) =>
+    ipcRenderer.invoke(CH.mcpUpdate, { id: req.id, enabled: req.enabled, trust: req.trust }),
+  mcpRemove: (id) => ipcRenderer.invoke(CH.mcpRemove, id),
+  mcpCheck: (id) => ipcRenderer.invoke(CH.mcpCheck, id),
+  webPreview: (input) => ipcRenderer.invoke(CH.webPreview, webInput(input)),
+  webUpdate: (req) =>
+    ipcRenderer.invoke(CH.webUpdate, { input: webInput(req.input), agreedText: req.agreedText }),
+  webCheck: () => ipcRenderer.invoke(CH.webCheck),
+  memoryUpdate: (input) =>
+    ipcRenderer.invoke(CH.memoryUpdate, {
+      enabled: input.enabled,
+      source: input.source,
+      endpointId: input.endpointId,
+      model: input.model,
+    }),
+  builtinStatus: () => ipcRenderer.invoke(CH.builtinStatus),
   onChatEvent: (listener) => {
     const wrapped = (_e: electron.IpcRendererEvent, event: ChatEvent) => listener(event);
     ipcRenderer.on(CH.chatEvent, wrapped);

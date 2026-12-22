@@ -42,6 +42,7 @@ import type {
   UiError,
 } from '../shared/api.js';
 import { UserFacingError, toUiError } from './chat.js';
+import { mcpView, memoryView, webView } from './settings-tools.js';
 
 /**
  * 設定画面の中身（docs/spec/11-roadmap.md「P7c の設計」）。設定ファイルは CLI と共通。
@@ -110,6 +111,9 @@ export class SettingsService {
     const { config } = loaded;
     return {
       endpoints: config.endpoints.map((e) => endpointView(e, config, keys)),
+      mcp: config.mcpServers.map(mcpView),
+      web: webView(config.web, keys),
+      memory: memoryView(config),
       ui: { theme: config.ui.theme, density: config.ui.density, fontScale: config.ui.fontScale },
       readOnly,
       configPath: tildify(paths.config(this.root)),

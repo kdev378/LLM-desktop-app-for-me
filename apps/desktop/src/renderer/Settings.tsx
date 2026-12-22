@@ -3,16 +3,23 @@ import type { Appearance, ExportResult, SettingsView, UiError } from '../shared/
 import { akari } from './api';
 import { Banner } from './ChatView';
 import { EndpointSettings } from './EndpointSettings';
+import { McpSettings } from './McpSettings';
+import { MemorySettings } from './MemorySettings';
+import { Segmented } from './settings-parts';
+import { WebSettings } from './WebSettings';
 
 /**
  * 設定画面（docs/spec/11-roadmap.md「P7c の設計」）。会話の画面と入れ替わる。
  * 上の見出しのボタンで欄を選ぶ。設定ファイルは CLI と共通。
  */
 
-export type SettingsSection = 'endpoints' | 'appearance' | 'report';
+export type SettingsSection = 'endpoints' | 'mcp' | 'web' | 'memory' | 'appearance' | 'report';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'endpoints', label: '接続先' },
+  { id: 'mcp', label: 'MCP' },
+  { id: 'web', label: 'Web' },
+  { id: 'memory', label: '記憶' },
   { id: 'appearance', label: '見た目' },
   { id: 'report', label: '問題の報告' },
 ];
@@ -88,6 +95,11 @@ export function Settings({ section, version, onSection, onClose, onChanged }: Pr
             <>
               {section === 'endpoints' ? (
                 <EndpointSettings settings={settings} onChanged={changed} />
+              ) : null}
+              {section === 'mcp' ? <McpSettings settings={settings} onChanged={changed} /> : null}
+              {section === 'web' ? <WebSettings settings={settings} onChanged={changed} /> : null}
+              {section === 'memory' ? (
+                <MemorySettings settings={settings} onChanged={changed} />
               ) : null}
               {section === 'appearance' ? (
                 <AppearanceSettings settings={settings} onChanged={changed} />
@@ -179,37 +191,6 @@ function nearestScale(v: number): number {
   return FONT_SCALES.reduce((best, f) =>
     Math.abs(f.value - v) < Math.abs(best.value - v) ? f : best,
   ).value;
-}
-
-function Segmented<T extends string | number>(props: {
-  legend: string;
-  name: string;
-  value: T;
-  options: Array<{ value: T; label: string }>;
-  disabled: boolean;
-  onChange: (value: T) => void;
-  hint?: string;
-}) {
-  return (
-    <fieldset className="field">
-      <legend>{props.legend}</legend>
-      <div className="segmented">
-        {props.options.map((o) => (
-          <label key={String(o.value)} className={o.value === props.value ? 'is-on' : ''}>
-            <input
-              type="radio"
-              name={props.name}
-              checked={o.value === props.value}
-              disabled={props.disabled}
-              onChange={() => props.onChange(o.value)}
-            />
-            {o.label}
-          </label>
-        ))}
-      </div>
-      {props.hint ? <p className="settings-hint">{props.hint}</p> : null}
-    </fieldset>
-  );
 }
 
 // ---- 問題の報告 ----

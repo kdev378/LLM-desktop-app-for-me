@@ -925,6 +925,7 @@ select {
 
 .settings-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-4) var(--space-2) 56px;
   border-bottom: 1px solid var(--border);
@@ -1257,4 +1258,112 @@ select {
 
 .segmented input:disabled {
   cursor: default;
+}
+
+/* ---- 設定画面: MCP・Web・記憶（P7c-2） ---- */
+
+.settings-note {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-small);
+  background: var(--hover);
+  font-size: 0.893rem;
+}
+
+.settings-block {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.consent {
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-surface);
+  background: var(--warn-surface);
+}
+
+.consent-title {
+  margin: 0 0 var(--space-2);
+  font-weight: 600;
+}
+
+.consent-text p {
+  margin: 0 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.consent-text .consent-code {
+  margin: var(--space-1) 0 var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 0.93em;
+}
+
+.epform > .consent {
+  margin-top: 0;
+}
+
+.badge-muted,
+.badge-danger {
+  border: 1px solid var(--text-sub);
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+  color: var(--text-sub);
+  font-size: 0.714rem;
+}
+
+.badge-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.epcard-off .epcard-name {
+  color: var(--text-sub);
+}
+
+.web-state {
+  margin: 0 0 var(--space-2);
+}
+
+.checkrows {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  overflow-wrap: anywhere;
+}
+
+.checkrows li.is-ok > span:first-child {
+  color: var(--success);
+}
+
+.checkrows li.is-ng > span:first-child {
+  color: var(--danger);
+}
+
+.saved-note {
+  align-self: center;
+  color: var(--success);
+  font-size: 0.857rem;
+}
+
+.field .textarea {
+  width: 100%;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  resize: vertical;
+}
+
+.field .textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
 }

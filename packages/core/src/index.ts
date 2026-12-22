@@ -176,6 +176,7 @@ export {
   type EmbedKind,
 } from './memory/embedder.js';
 export { BuiltinEmbedder, type BuiltinOptions } from './memory/builtin.js';
+export { builtinModelStatus, type BuiltinModelStatus } from './memory/status.js';
 export { listIndexTargets, type IndexTarget, type TargetList } from './memory/files.js';
 export { chunkText, embedText, CHUNK_STRATEGY, type Chunk } from './memory/chunk.js';
 export {
@@ -362,6 +363,7 @@ export {
   type WebErrorKind,
 } from './web/fetch.js';
 export { htmlToText } from './web/html.js';
+export { describeWebEnable, diagnoseWeb, type WebCheckRow } from './web/consent.js';
 export {
   createSearchProvider,
   SearchError,

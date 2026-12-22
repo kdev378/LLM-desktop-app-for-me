@@ -18,6 +18,7 @@ import {
   searchIndex,
   tildify,
   updateIndex,
+  builtinModelStatus,
   type Embedder,
   type IndexProgress,
 } from '@akari/core';
@@ -389,25 +390,15 @@ export async function indexModelImport(from: string, opts: GlobalOptions): Promi
 /** 取り込んだ内蔵のモデルと、埋め込みの係の様子。 */
 export async function indexModelStatus(opts: GlobalOptions): Promise<void> {
   const ctx = await createContext(opts);
-  const { BUILTIN_MODELS, readInstalledModel, readHelperInfo, alive } =
-    await import('@akari/embed');
-  const models = await Promise.all(
-    BUILTIN_MODELS.map(async (e) => ({
-      entry: e,
-      installed: await readInstalledModel(ctx.root, e.id),
-    })),
-  );
-  const info = await readHelperInfo(ctx.root);
-  const helper = info && alive(info.pid) ? info : null;
-  const identity = helper ? await helperIdentity(helper.port, helper.token) : null;
+  const { models, helper } = await builtinModelStatus(ctx.root);
   const m = ctx.config.memory.embedding;
   if (ctx.json) {
     out(
       JSON.stringify({
         source: m.source,
-        models: models.map(({ entry, installed }) => ({
-          id: entry.id,
-          source: entry.source,
+        models: models.map(({ id, source, installed }) => ({
+          id,
+          source,
           installed: installed
             ? { revision: installed.revision, fileSha256: installed.fileSha256 }
             : null,
@@ -418,7 +409,7 @@ export async function indexModelStatus(opts: GlobalOptions): Promise<void> {
               model: helper.model,
               runtime: helper.runtime,
               startedAt: helper.startedAt,
-              ...(identity?.fallbackReason ? { fallbackReason: identity.fallbackReason } : {}),
+              ...(helper.fallbackReason ? { fallbackReason: helper.fallbackReason } : {}),
             }
           : null,
       }),
@@ -430,34 +421,19 @@ export async function indexModelStatus(opts: GlobalOptions): Promise<void> {
       ? '今の設定: 内蔵の埋め込みを使う'
       : `今の設定: 外部の接続先の埋め込みを使う（内蔵のモデルは使われません）`,
   );
-  for (const { entry, installed } of models) {
+  for (const { id, source, installed } of models) {
     out(
       installed
-        ? `${entry.id}（${entry.source}）: 取り込み済み ${c.dim(`版 ${installed.revision}`)}`
-        : `${entry.id}（${entry.source}）: 未取り込み ${c.dim('— akari index model import <書き出したフォルダ>')}`,
+        ? `${id}（${source}）: 取り込み済み ${c.dim(`版 ${installed.revision}`)}`
+        : `${id}（${source}）: 未取り込み ${c.dim('— akari index model import <書き出したフォルダ>')}`,
     );
   }
   if (helper) {
     out(
       `埋め込みの係: 動いています（pid ${helper.pid}、${helper.model}、${helper.runtime === 'node' ? 'onnxruntime-node' : 'WebAssembly'}、${fmtTime(helper.startedAt)} から）`,
     );
-    if (identity?.fallbackReason) out(c.yellow(identity.fallbackReason));
+    if (helper.fallbackReason) out(c.yellow(helper.fallbackReason));
   } else {
     out(c.dim('埋め込みの係: 止まっています（要るときに自動で起動し、使われなければ終わります）'));
-  }
-}
-
-async function helperIdentity(
-  port: number,
-  token: string,
-): Promise<{ fallbackReason?: string } | null> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/akari/embedding-identity`, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(2000),
-    });
-    return res.ok ? ((await res.json()) as { fallbackReason?: string }) : null;
-  } catch {
-    return null;
   }
 }

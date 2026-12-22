@@ -162,8 +162,90 @@ export type EndpointView = {
   models: ModelCapabilityView[];
 };
 
+// ---- P7c-2: MCP・Web・記憶（効くのは akari run・対話画面・P8 の画面。今の Chat は道具を使わない） ----
+
+export type McpTrust = 'ask' | 'readOnly' | 'full';
+
+export type McpServerView = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: 'stdio' | 'http';
+  /** 起動するコマンド（引数つき）か、つなぐ URL。 */
+  launch: string;
+  cwd: string | null;
+  /** 渡す環境変数・ヘッダの名前（値は出さない）。 */
+  envNames: string[];
+  headerNames: string[];
+  /** http で Bearer の鍵を読む環境変数。 */
+  bearerEnv: string | null;
+  trust: McpTrust;
+  /** ok: 同意済み / missing: 同意していない / changed: 同意した後に起動する内容が変わった */
+  consent: 'ok' | 'missing' | 'changed';
+};
+
+export type McpInput =
+  | { transport: 'stdio'; name: string; command: string; args: string[]; trust: McpTrust }
+  | { transport: 'http'; name: string; url: string; bearerEnv: string | null; trust: McpTrust };
+
+/** 同意を求めるときに見せる文と、その内容の指紋（見せたものと保存するものが同じか確かめる）。 */
+export type McpPreview = { text: string; fingerprint: string };
+
+export type McpCheck = {
+  state: 'connected' | 'failed' | 'unconsented' | 'changed' | 'disabled';
+  ms: number | null;
+  tools: Array<{ name: string; readOnly: boolean }>;
+  error: string | null;
+};
+
+export type WebView = {
+  enabled: boolean;
+  consent: 'perRun' | 'once';
+  provider: 'searxng' | 'tavily';
+  searxngUrl: string;
+  tavilyKey: KeyStatus;
+};
+
+/** Web の設定。鍵は「今のまま」「使わない」「環境変数」だけ。 */
+export type WebInput = {
+  enabled: boolean;
+  consent: 'perRun' | 'once';
+  provider: 'searxng' | 'tavily';
+  searxngUrl: string;
+  tavilyKey: KeyInput;
+};
+
+/** 保存する前に、同意が要るか・見せる文を確かめる。 */
+export type WebPreview = { needsConsent: boolean; text: string[] };
+
+export type WebCheckRow = { item: string; ok: boolean | null; detail: string; hint?: string };
+
+export type MemoryView = {
+  enabled: boolean;
+  source: 'builtin' | 'endpoint';
+  /** endpoint のとき。null は「使っている接続先と同じ」。 */
+  endpointId: string | null;
+  model: string | null;
+};
+
+export type MemoryInput = MemoryView;
+
+export type BuiltinStatus = {
+  models: Array<{ id: string; source: string; installed: { revision: string } | null }>;
+  helper: {
+    pid: number;
+    model: string;
+    runtime: 'node' | 'wasm';
+    startedAt: string;
+    fallbackReason?: string;
+  } | null;
+};
+
 export type SettingsView = {
   endpoints: EndpointView[];
+  mcp: McpServerView[];
+  web: WebView;
+  memory: MemoryView;
   ui: Appearance;
   /** 変更できない理由。null なら変更できる。 */
   readOnly: UiError | null;
@@ -244,6 +326,27 @@ export type AkariApi = {
   setAppearance(patch: Partial<Appearance>): Promise<Result<SettingsView>>;
   /** 保存先を選ぶ画面を出して、診断を書き出す。取り消したら null。 */
   exportDiagnostics(): Promise<Result<ExportResult | null>>;
+  /** 追加する内容（input）か、登録済みのもの（id）について、同意の文を作る。何も保存しない。 */
+  mcpPreview(req: { input: McpInput } | { id: string }): Promise<Result<McpPreview>>;
+  /** 同意して追加する。fingerprint は mcpPreview で見せたもの。 */
+  mcpAdd(req: { input: McpInput; fingerprint: string }): Promise<Result<SettingsView>>;
+  /** 同意し直す。 */
+  mcpConsent(req: { id: string; fingerprint: string }): Promise<Result<SettingsView>>;
+  mcpUpdate(req: {
+    id: string;
+    enabled?: boolean;
+    trust?: McpTrust;
+  }): Promise<Result<SettingsView>>;
+  mcpRemove(id: string): Promise<Result<SettingsView>>;
+  /** つないでみて、道具の件数を数える（同意していなければ起動しない）。 */
+  mcpCheck(id: string): Promise<Result<McpCheck>>;
+  webPreview(input: WebInput): Promise<Result<WebPreview>>;
+  /** agreedText は webPreview で見せた文（同意が要らなければ null）。 */
+  webUpdate(req: { input: WebInput; agreedText: string | null }): Promise<Result<SettingsView>>;
+  /** 届くかの確認（akari web doctor と同じ。検索を1回投げる）。 */
+  webCheck(): Promise<Result<WebCheckRow[]>>;
+  memoryUpdate(input: MemoryInput): Promise<Result<SettingsView>>;
+  builtinStatus(): Promise<Result<BuiltinStatus>>;
   /** 生成の出来事を受け取る。戻り値を呼ぶと購読をやめる。 */
   onChatEvent(listener: (event: ChatEvent) => void): () => void;
 };
@@ -275,4 +378,15 @@ export const CHANNELS = {
   probeEndpoint: 'akari:settings:probe',
   setAppearance: 'akari:settings:appearance',
   exportDiagnostics: 'akari:settings:export-diagnostics',
+  mcpPreview: 'akari:settings:mcp-preview',
+  mcpAdd: 'akari:settings:mcp-add',
+  mcpConsent: 'akari:settings:mcp-consent',
+  mcpUpdate: 'akari:settings:mcp-update',
+  mcpRemove: 'akari:settings:mcp-remove',
+  mcpCheck: 'akari:settings:mcp-check',
+  webPreview: 'akari:settings:web-preview',
+  webUpdate: 'akari:settings:web-update',
+  webCheck: 'akari:settings:web-check',
+  memoryUpdate: 'akari:settings:memory-update',
+  builtinStatus: 'akari:settings:builtin-status',
 } as const;

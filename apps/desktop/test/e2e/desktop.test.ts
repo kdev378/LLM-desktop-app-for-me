@@ -77,6 +77,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
     assert.equal(probe.ipcRenderer, false);
     assert.deepEqual(probe.akariKeys, [
       'addEndpoint',
+      'builtinStatus',
       'continueMessage',
       'copyText',
       'editMessage',
@@ -84,6 +85,13 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'info',
       'listConversations',
       'listModels',
+      'mcpAdd',
+      'mcpCheck',
+      'mcpConsent',
+      'mcpPreview',
+      'mcpRemove',
+      'mcpUpdate',
+      'memoryUpdate',
       'onChatEvent',
       'openConversation',
       'openExternal',
@@ -97,6 +105,9 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'stop',
       'updateEndpoint',
       'useEndpoint',
+      'webCheck',
+      'webPreview',
+      'webUpdate',
     ]);
     // おかしな引数は、メインで値として断られる（例外で落ちない・何も書かない）
     const bad = await page.evaluate(async () => {
@@ -117,10 +128,25 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
         a.setAppearance({ theme: 'neon' as unknown as 'dark' }),
         a.setAppearance({ fontScale: 5 }),
         a.useEndpoint('NOPE'),
+        // 引数の形が違う MCP・鍵を保存させようとする Web・無い接続先を指す記憶
+        a.mcpPreview({
+          input: { transport: 'stdio', name: 'x', command: 'ls', args: 'x' },
+        } as never),
+        a.webUpdate({
+          input: {
+            enabled: false,
+            consent: 'perRun',
+            provider: 'tavily',
+            searxngUrl: 'http://localhost:8888',
+            tavilyKey: { mode: 'save', value: 'k' },
+          },
+          agreedText: null,
+        }),
+        a.memoryUpdate({ enabled: true, source: 'endpoint', endpointId: 'NOPE', model: null }),
       ]);
       return r.map((x) => x.ok);
     });
-    assert.deepEqual(bad, [false, false, false, false, false, false, false, false]);
+    assert.deepEqual(bad, Array(11).fill(false));
     assert.match(String(probe.fetchExternal), /^blocked/);
     assert.match(String(probe.fetchLocal), /^blocked/);
     assert.equal(probe.windowOpen, 'denied');
