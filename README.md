@@ -74,4 +74,7 @@ context/            開発ルールの実体
 
 ## ライセンス
 
-[LICENSE](LICENSE) を参照。
+Apache License 2.0。全文は [LICENSE](LICENSE)、表示事項は [NOTICE](NOTICE)。
+
+デスクトップアプリに同梱している書体 Noto Sans JP は、Apache License ではなく
+SIL Open Font License 1.1 のまま配っています。その全文も [LICENSE](LICENSE) の末尾に入れてあります。
