@@ -11,15 +11,19 @@
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
-  --radius-small: 6px;
-  --radius-surface: 10px;
-  --radius-modal: 14px;
+  /* 丸みは強め（2026-12-22 オーナー指定）。ボタンと入力欄は両端が丸い形 */
+  --radius-small: 10px;
+  --radius-surface: 16px;
+  --radius-modal: 20px;
+  --radius-pill: 999px;
   --sidebar-width: 240px;
   --column-width: 760px;
   --row-pad: 7px;
+  /* 日本語の書体を system-ui より先に置く。Linux で system-ui に任せると、中国語用の書体
+     （太字の無いもの）が選ばれることがあった */
   --font-ui:
-    system-ui, -apple-system, 'Segoe UI', 'Yu Gothic UI', 'Hiragino Sans', 'Noto Sans CJK JP',
-    'Noto Sans JP', sans-serif;
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Yu Gothic UI',
+    'Noto Sans CJK JP', 'Noto Sans JP', system-ui, sans-serif;
   --font-mono:
     ui-monospace, 'SF Mono', Menlo, Consolas, 'Noto Sans Mono CJK JP', 'DejaVu Sans Mono', monospace;
 }
@@ -146,8 +150,8 @@ textarea {
   justify-content: center;
   gap: var(--space-2);
   border: 1px solid transparent;
-  border-radius: var(--radius-small);
-  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  padding: 7px 18px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -173,10 +177,15 @@ textarea {
   width: 100%;
 }
 
+.sidebar-top .btn-block {
+  justify-content: space-between;
+  padding-left: var(--space-4);
+}
+
 .btn-ghost {
   background: transparent;
   border: 1px solid transparent;
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-pill);
   color: var(--text-sub);
   cursor: pointer;
   padding: 2px 8px;
@@ -256,7 +265,7 @@ textarea {
 }
 
 .sidebar-top {
-  padding: var(--space-3) var(--space-3) var(--space-2) 48px;
+  padding: var(--space-3) var(--space-2) var(--space-2);
 }
 
 .sidebar-heading {
@@ -315,7 +324,7 @@ textarea {
   top: 4px;
   bottom: 4px;
   width: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
 }
 
@@ -341,6 +350,7 @@ textarea {
 
 .sidebar-bottom {
   border-top: 1px solid var(--border);
+  margin-top: auto;
   padding: var(--space-3) var(--space-4);
   font-size: 0.857rem;
 }
@@ -372,8 +382,8 @@ textarea {
 
 .badge-external {
   border: 1px solid var(--warn);
-  border-radius: 4px;
-  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
   color: var(--warn);
   font-size: 0.714rem;
 }
@@ -452,7 +462,7 @@ textarea {
 .bubble {
   max-width: 85%;
   padding: var(--space-2) var(--space-4);
-  border-radius: var(--radius-surface);
+  border-radius: 20px;
   background: var(--bubble);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -476,9 +486,9 @@ textarea {
 .endmark {
   display: inline-block;
   margin: var(--space-2) 0;
-  padding: 1px var(--space-2);
+  padding: 1px var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-pill);
   color: var(--text-sub);
   font-size: 0.857rem;
 }
@@ -563,7 +573,7 @@ textarea {
 .banner {
   margin-bottom: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-surface);
   border: 1px solid var(--border);
 }
 
@@ -593,9 +603,9 @@ textarea {
   display: flex;
   align-items: flex-end;
   gap: var(--space-2);
-  padding: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
+  border-radius: 26px;
   background: var(--surface);
 }
 
@@ -686,15 +696,15 @@ textarea {
 }
 
 .md :not(pre) > code {
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
   background: var(--code-bg);
 }
 
 .codeblock {
   margin: 0 0 var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-surface);
   background: var(--code-bg);
   overflow: hidden;
 }

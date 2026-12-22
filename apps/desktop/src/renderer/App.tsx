@@ -144,6 +144,14 @@ export function App() {
   useEffect(() => {
     void refreshInfo();
     void refreshList();
+    // 窓に戻ってきたときに読み直す（CLI で作った会話や、変えた接続先を出すため）。
+    // 待機中に定期的に読むことはしない
+    const onFocus = () => {
+      void refreshInfo();
+      void refreshList();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [refreshInfo, refreshList]);
 
   // ---- 見た目の設定（テーマ・密度・文字の大きさ） ----

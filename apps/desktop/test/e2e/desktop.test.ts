@@ -2,6 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { ConversationStore } from '@akari/core';
 import {
   launch,
   makeHome,
@@ -192,8 +193,10 @@ test('停止すると、それまでの応答を「途中で停止しました�
     // 生成中は送信の代わりに停止が出る
     await page.locator('.composer button', { hasText: '停止' }).waitFor();
     await shot(page, 'streaming');
-    await page.keyboard.press('Escape');
+    // 停止ボタンを押して止める（押した後、焦点が入力欄へ戻ること）
+    await page.locator('.composer button', { hasText: '停止' }).click();
     await page.locator('.endmark', { hasText: '途中で停止しました' }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === 'composer-input');
     const text = await page.locator('.msg-assistant .md').last().innerText();
     assert.ok(text.includes('段落1の文'), text);
     assert.ok(!text.includes('段落400の文'), '最後まで流れていない');
@@ -264,6 +267,12 @@ test('接続先が無いときは理由を出し、送れなかった文は消�
   try {
     await page.locator('.banner-error', { hasText: '接続先が1つも登録されていません' }).waitFor();
     await page.locator('.endpoint', { hasText: '未登録' }).waitFor();
+    // 会話が0件でも、接続先の表示はサイドバーの一番下にある
+    const layout = await page.evaluate(() => ({
+      bottom: document.querySelector('.sidebar-bottom')?.getBoundingClientRect().bottom ?? 0,
+      height: window.innerHeight,
+    }));
+    assert.ok(Math.abs(layout.bottom - layout.height) <= 1, JSON.stringify(layout));
     await sendMessage(page, '届かない文');
     await sleep(300);
     assert.equal(await page.locator('.composer textarea').inputValue(), '届かない文');
@@ -356,5 +365,20 @@ test('起動して会話しても、アプリが自分から外へ通信しな�
   } finally {
     await app.close();
     await proxy.close();
+  }
+});
+
+test('開いている間に CLI で作った会話も、窓に戻ると一覧に出る', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  const { app, page } = await launch(home);
+  try {
+    await page.locator('.sidebar-empty').waitFor();
+    const conv = await new ConversationStore(home).create({ kind: 'chat', workspace: null });
+    await conv.append({ role: 'user', content: [{ type: 'text', text: 'CLI からの会話' }] });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.locator('.convitem', { hasText: 'CLI からの会話' }).waitFor();
+  } finally {
+    await app.close();
   }
 });

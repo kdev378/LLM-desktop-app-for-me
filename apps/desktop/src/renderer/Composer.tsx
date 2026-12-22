@@ -26,6 +26,16 @@ export function Composer({ conversationId, running, sending, readOnly, onSend, o
     ref.current?.focus();
   }, [conversationId]);
 
+  // 生成が終わったら（停止を押した後も）入力欄へ戻る。ほかの場所を操作中なら奪わない
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (wasRunning.current && !running && (active === null || active === document.body)) {
+      ref.current?.focus();
+    }
+    wasRunning.current = running;
+  }, [running]);
+
   // 内容に合わせて高さを伸ばす（上限は CSS の max-height）
   useLayoutEffect(() => {
     const el = ref.current;

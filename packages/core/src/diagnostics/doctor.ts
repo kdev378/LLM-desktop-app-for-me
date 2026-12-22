@@ -121,9 +121,10 @@ export async function collectDiagnostics(opts: CollectOptions = {}): Promise<Dia
 }
 
 async function measureStorage(root: string) {
-  const count = async (dir: string) => {
+  const count = async (dir: string, only?: RegExp) => {
     try {
-      return (await fsp.readdir(dir)).length;
+      const names = await fsp.readdir(dir);
+      return only ? names.filter((n) => only.test(n)).length : names.length;
     } catch {
       return 0;
     }
@@ -148,7 +149,8 @@ async function measureStorage(root: string) {
   };
   await walk(root);
   return {
-    conversations: await count(paths.conversations(root)),
+    // 会話1件は見出し（<ID>.json）・本文（.messages.jsonl）などの複数のファイル。見出しだけを数える
+    conversations: await count(paths.conversations(root), /^[0-9A-Z]+\.json$/),
     projects: await count(paths.projects(root)),
     backupRuns: await count(paths.backups(root)),
     totalBytes,

@@ -6,7 +6,12 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { assertValidForApi } from './api-shape.ts';
-import { ConversationStore, toApiMessages, type StoredMessage } from '../dist/index.js';
+import {
+  ConversationStore,
+  collectDiagnostics,
+  toApiMessages,
+  type StoredMessage,
+} from '../dist/index.js';
 
 /**
  * 会話の保存。仕様: docs/spec/04-chat.md / docs/spec/07-data.md
@@ -477,3 +482,14 @@ test(
     }
   },
 );
+
+test('診断の会話の件数は、ファイルの数ではなく会話の数', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'akari-diag-'));
+  const store = new ConversationStore(root);
+  for (const text of ['一つ目', '二つ目']) {
+    const conv = await store.create({ kind: 'chat', workspace: null });
+    await conv.append({ role: 'user', content: [{ type: 'text', text }] });
+  }
+  const d = await collectDiagnostics({ root, probe: false });
+  assert.equal(d.storage.conversations, 2);
+});
