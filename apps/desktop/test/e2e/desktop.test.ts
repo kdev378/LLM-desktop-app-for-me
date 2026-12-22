@@ -8,6 +8,7 @@ import {
   sendMessage,
   sleep,
   startFakeServer,
+  startRecordingProxy,
   type FakeServer,
 } from './harness.ts';
 
@@ -331,5 +332,29 @@ test('生成中に画面を再読み込みしても、生成は続き、途中�
     await page.locator('.endmark', { hasText: '途中で停止しました' }).waitFor();
   } finally {
     await app.close();
+  }
+});
+
+test('起動して会話しても、アプリが自分から外へ通信しない（綴りの辞書の取得など）', async () => {
+  const srv = await server();
+  const proxy = await startRecordingProxy();
+  const home = await makeHome({ baseUrl: srv.url });
+  // Chromium は Linux では環境変数の代理を使う。外へ出ようとすれば、ここに記録される
+  const { app, page } = await launch(home, {
+    HTTPS_PROXY: proxy.url,
+    HTTP_PROXY: proxy.url,
+    https_proxy: proxy.url,
+    http_proxy: proxy.url,
+    NO_PROXY: '',
+    no_proxy: '',
+  });
+  try {
+    await sendMessage(page, 'やあ');
+    await page.locator('.msg-meta', { hasText: 'fake-model' }).waitFor();
+    await sleep(3000);
+    assert.deepEqual(proxy.seen, []);
+  } finally {
+    await app.close();
+    await proxy.close();
   }
 });

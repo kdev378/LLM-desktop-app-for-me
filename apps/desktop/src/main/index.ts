@@ -44,6 +44,13 @@ app.setName('Akari');
 // Chromium の OS 側の閉じ込めを外す。その場合も窓ごとの sandbox: true（画面に Node が無いこと）は効いている
 if (!app.commandLine.hasSwitch('no-sandbox')) app.enableSandbox();
 
+// 綴りの確認は使わない。Chromium は起動するとすぐ綴りの辞書を外（Google のサーバ）から取りに行くため、
+// 会話の場が作られた時点で、確認を切り、辞書の言語を空にする（切るだけでは取りに行くことを確かめた）
+app.on('session-created', (ses) => {
+  ses.setSpellCheckerEnabled(false);
+  ses.setSpellCheckerLanguages([]);
+});
+
 // akari://app/ を、通常の Web と同じ扱い（同一オリジンの判定・CSP の 'self'）にする
 protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -117,7 +124,7 @@ function createWindow(theme: 'light' | 'dark' | 'system'): BrowserWindow {
     minHeight: 480,
     show: false,
     title: 'Akari',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#17181A' : '#FBFAF8',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#131A1E' : '#F2F8FB',
     webPreferences: {
       preload: PRELOAD,
       contextIsolation: true,
@@ -160,8 +167,6 @@ function restrictSession(logger: Logger): void {
     if (!allowed) logger.warn('desktop.request.blocked', { url: details.url.slice(0, 200) });
     callback({ cancel: !allowed });
   });
-  // 綴りの辞書を外から取りに行かせない（入力欄の綴りの確認は使わない）
-  ses.setSpellCheckerEnabled(false);
   // カメラ・マイク・通知・位置などの許可は一切出さない
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);

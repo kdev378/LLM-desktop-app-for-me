@@ -27,53 +27,63 @@
 :root,
 :root[data-theme='light'] {
   color-scheme: light;
-  --accent: #c8702a;
+  /* 主要操作・強調・現在位置（水色系） */
+  --accent: #3f7c94;
   --accent-text: #ffffff;
-  --info: #3f7c94;
-  --info-surface: rgba(63, 124, 148, 0.14);
+  /* リンク（本文の中で読めるよう、主要操作より少し濃い） */
+  --link: #285e74;
+  /* 選択中の行・押せる面の手触り */
+  --selected: rgba(63, 124, 148, 0.16);
+  --hover: rgba(63, 124, 148, 0.09);
+  /* 灯り（アプリ名の印）。生成待ちの印と、伸びている文の末尾だけに使う */
+  --lamp: #c8702a;
   --success: #5f8a3c;
   --warn: #b0761a;
   --warn-surface: rgba(176, 118, 26, 0.1);
   --danger: #b04a3c;
   --danger-surface: rgba(176, 74, 60, 0.08);
-  --bg: #fbfaf8;
+  --bg: #f2f8fb;
   --surface: #ffffff;
-  --sidebar: #f2f0ec;
-  --text: #22242a;
-  --text-sub: #6b6e76;
-  --border: #e2dfd9;
-  --code-bg: #f5f3ef;
+  --sidebar: #e6f0f5;
+  --bubble: #dcecf3;
+  --text: #1f2a30;
+  --text-sub: #5a6670;
+  --border: #d3e2ea;
+  --code-bg: #eef5f8;
   /* コードの色付け（落ち着いた色） */
   --hl-keyword: #8a4f9e;
   --hl-string: #4d7a2e;
   --hl-number: #a5571f;
-  --hl-comment: #8a8d94;
+  --hl-comment: #7d8790;
   --hl-title: #2f6a82;
   --hl-attr: #9a6a12;
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --accent: #e0904a;
-  --accent-text: #17181a;
-  --info: #6ba8be;
-  --info-surface: rgba(107, 168, 190, 0.16);
+  --accent: #6ba8be;
+  --accent-text: #0f1518;
+  --link: #7fb8cc;
+  --selected: rgba(107, 168, 190, 0.2);
+  --hover: rgba(107, 168, 190, 0.1);
+  --lamp: #e0904a;
   --success: #8dba63;
   --warn: #d9a241;
   --warn-surface: rgba(217, 162, 65, 0.1);
   --danger: #d4796a;
   --danger-surface: rgba(212, 121, 106, 0.1);
-  --bg: #17181a;
-  --surface: #202225;
-  --sidebar: #1b1c1e;
-  --text: #e6e4e0;
-  --text-sub: #9a9ca2;
-  --border: #33353a;
-  --code-bg: #1d1f22;
+  --bg: #131a1e;
+  --surface: #1a2328;
+  --sidebar: #0f1518;
+  --bubble: #1f3440;
+  --text: #e4e8ea;
+  --text-sub: #98a4ab;
+  --border: #2a3840;
+  --code-bg: #162026;
   --hl-keyword: #c69ad6;
   --hl-string: #9fc77d;
   --hl-number: #e0a070;
-  --hl-comment: #868991;
+  --hl-comment: #86939a;
   --hl-title: #7fb8cc;
   --hl-attr: #d9b56a;
 }
@@ -173,7 +183,7 @@ textarea {
 }
 
 .btn-ghost:hover {
-  background: var(--info-surface);
+  background: var(--hover);
   color: var(--text);
 }
 
@@ -290,18 +300,12 @@ textarea {
 }
 
 .convitem:hover {
-  background: var(--info-surface);
+  background: var(--hover);
 }
 
-/* 選択中の行。ライトでは不透明度80%だと白い文字のコントラストが4.5:1に届かない（約4.1:1）ため、不透明にする */
 .convitem[aria-current='page'] {
-  background: #3f7c94;
-  color: #ffffff;
-}
-
-:root[data-theme='dark'] .convitem[aria-current='page'] {
-  background: rgba(107, 168, 190, 0.8);
-  color: #17181a;
+  background: var(--selected);
+  font-weight: 600;
 }
 
 .convitem[aria-current='page']::before {
@@ -331,12 +335,8 @@ textarea {
 
 .convitem-running {
   margin-right: var(--space-1);
-  color: var(--accent);
+  color: var(--link);
   font-weight: 600;
-}
-
-.convitem[aria-current='page'] .convitem-running {
-  color: inherit;
 }
 
 .sidebar-bottom {
@@ -453,8 +453,7 @@ textarea {
   max-width: 85%;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-surface);
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--bubble);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -471,7 +470,7 @@ textarea {
 .msg-live .md > :last-child::after {
   content: '▍';
   margin-left: 2px;
-  color: var(--accent);
+  color: var(--lamp);
 }
 
 .endmark {
@@ -492,7 +491,7 @@ textarea {
 }
 
 .waiting svg {
-  color: var(--accent);
+  color: var(--lamp);
 }
 
 .lamp-pulse {
@@ -656,7 +655,7 @@ textarea {
 }
 
 .md a {
-  color: var(--info);
+  color: var(--link);
 }
 
 .md-badlink {

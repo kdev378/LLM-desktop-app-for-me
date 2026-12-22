@@ -131,7 +131,10 @@ export async function makeHome(endpoint: { baseUrl: string; defaultModel?: strin
   return home;
 }
 
-export async function launch(home: string): Promise<{ app: ElectronApplication; page: Page }> {
+export async function launch(
+  home: string,
+  extraEnv: Record<string, string> = {},
+): Promise<{ app: ElectronApplication; page: Page }> {
   const args = [APP_DIR];
   // root で動かす試験の環境では、Chromium の OS 側の閉じ込めが使えない。
   // 画面側の閉じ込め（Node が無いこと・橋が細いこと）は、この指定に関係なく効いている
@@ -139,7 +142,7 @@ export async function launch(home: string): Promise<{ app: ElectronApplication; 
   const app = await _electron.launch({
     executablePath: ELECTRON,
     args,
-    env: { ...process.env, AKARI_HOME: home } as Record<string, string>,
+    env: { ...process.env, ...extraEnv, AKARI_HOME: home } as Record<string, string>,
     timeout: 30_000,
   });
   const page = await app.firstWindow();
@@ -155,4 +158,31 @@ export async function sendMessage(page: Page, text: string): Promise<void> {
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+export type RecordingProxy = { url: string; seen: string[]; close: () => Promise<void> };
+
+/** 頼まれた接続先を記録するだけで、どこへもつながない代理（プロキシ）。外への通信を見張る。 */
+export async function startRecordingProxy(): Promise<RecordingProxy> {
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => {
+    seen.push(req.url ?? '');
+    res.writeHead(403);
+    res.end();
+  });
+  server.on('connect', (req, socket) => {
+    seen.push(`CONNECT ${req.url ?? ''}`);
+    socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    seen,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
 }
