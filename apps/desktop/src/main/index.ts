@@ -5,6 +5,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   ipcMain,
   nativeTheme,
   protocol,
@@ -22,6 +23,13 @@ import {
   type SendRequest,
 } from '../shared/api.js';
 import { ChatService, toUiError } from './chat.js';
+import {
+  SettingsService,
+  asAppearance,
+  asEndpointInput,
+  asModelListRequest,
+  asProbeRequest,
+} from './settings.js';
 import {
   APP_ENTRY,
   APP_SCHEME,
@@ -87,6 +95,16 @@ async function main(): Promise<void> {
     },
   });
 
+  const settings = new SettingsService({
+    root,
+    logger,
+    version: app.getVersion(),
+    onEndpointChanged: (id) => chat.forgetEndpoint(id),
+    onAppearanceChanged: (ui) => {
+      nativeTheme.themeSource = ui.theme;
+    },
+  });
+
   app.on('second-instance', () => {
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -111,7 +129,7 @@ async function main(): Promise<void> {
   await app.whenReady();
   restrictSession(logger);
   registerAppProtocol(logger);
-  registerIpc(chat, logger);
+  registerIpc(chat, settings, logger);
   mainWindow = createWindow(config?.ui.theme ?? 'system');
 
   app.on('activate', () => {
@@ -207,7 +225,7 @@ function registerAppProtocol(logger: Logger): void {
  * 画面から呼べる関数。チャンネルは CHANNELS の一覧だけ。
  * 送り主が自分の画面（akari://app/）でなければ断る。引数は信用せず、ここで形を確かめる。
  */
-function registerIpc(chat: ChatService, logger: Logger): void {
+function registerIpc(chat: ChatService, settings: SettingsService, logger: Logger): void {
   const handle = <T>(
     channel: string,
     fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T> | T,
@@ -252,6 +270,40 @@ function registerIpc(chat: ChatService, logger: Logger): void {
   handle(CHANNELS.copyText, (_e, text) => {
     clipboard.writeText(asString(text, MAX_COPY_LENGTH));
     return null;
+  });
+
+  // ---- 設定画面 ----
+  handle(CHANNELS.settings, () => settings.view());
+  handle(CHANNELS.addEndpoint, (_e, raw) => settings.addEndpoint(asEndpointInput(raw, false)));
+  handle(CHANNELS.updateEndpoint, (_e, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
+    const r = raw as Record<string, unknown>;
+    return settings.updateEndpoint({
+      id: asString(r.id, 64),
+      input: asEndpointInput(r.input, true),
+    });
+  });
+  handle(CHANNELS.removeEndpoint, (_e, id) => settings.removeEndpoint(asString(id, 64)));
+  handle(CHANNELS.useEndpoint, (_e, id) => settings.useEndpoint(asString(id, 64)));
+  handle(CHANNELS.listModels, (_e, raw) => settings.listModels(asModelListRequest(raw)));
+  handle(CHANNELS.probeEndpoint, (_e, raw) => settings.probe(asProbeRequest(raw)));
+  handle(CHANNELS.setAppearance, (_e, raw) => settings.setAppearance(asAppearance(raw)));
+  handle(CHANNELS.exportDiagnostics, async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const options = {
+      title: '診断を書き出す',
+      defaultPath: path.join(app.getPath('documents'), `akari-diagnostics-${stamp}.txt`),
+      filters: [{ name: 'テキスト', extensions: ['txt'] }],
+    };
+    const picked = win
+      ? await dialog.showSaveDialog(win, options)
+      : await dialog.showSaveDialog(options);
+    if (picked.canceled || !picked.filePath) return null;
+    return settings.exportDiagnostics(picked.filePath, {
+      Electron: process.versions.electron ?? '-',
+      Chromium: process.versions.chrome ?? '-',
+    });
   });
 }
 

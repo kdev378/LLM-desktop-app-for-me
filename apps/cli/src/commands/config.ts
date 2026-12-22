@@ -9,6 +9,8 @@ import {
   configSchema,
   describeIssues,
   isExternalUrl,
+  endpointKeyRef,
+  withProbeResult,
   type Config,
 } from '@akari/core';
 import { createContext, persist, type GlobalOptions } from '../context.js';
@@ -295,33 +297,9 @@ export async function endpointsProbe(
 
   if (!result.reachable) throw new ExitError(EXIT.unreachable, '接続先に到達できませんでした。');
 
-  const probedAt = new Date().toISOString();
   await persist(
     ctx,
-    updateEndpoint(ctx.config, target.id, {
-      capabilities: {
-        ...target.capabilities,
-        tools: result.tools,
-        usageReported: result.usageReported,
-        streamsToolCalls: result.streamsToolCalls,
-        probedAt,
-        probedModel: result.testedModel,
-        byModel: {
-          ...target.capabilities.byModel,
-          ...(result.testedModel
-            ? {
-                [result.testedModel]: {
-                  tools: result.tools,
-                  usageReported: result.usageReported,
-                  streamsToolCalls: result.streamsToolCalls,
-                  contextTokens: manualContext ?? result.contextTokens,
-                  probedAt,
-                },
-              }
-            : {}),
-        },
-      },
-    }),
+    withProbeResult(ctx.config, target.id, result, { contextTokens: manualContext }),
   );
   out('');
   if (manualContext !== null) {
@@ -335,10 +313,6 @@ export async function endpointsProbe(
 }
 
 // ---- 補助 ----
-
-function endpointKeyRef(name: string): string {
-  return `key_${name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
-}
 
 function redactedView(config: Config): unknown {
   return {

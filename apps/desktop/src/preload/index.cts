@@ -1,5 +1,11 @@
 import electron = require('electron');
-import type { AkariApi, ChatEvent, CHANNELS as ChannelList } from '../shared/api.js';
+import type {
+  AkariApi,
+  ChatEvent,
+  EndpointInput,
+  KeyInput,
+  CHANNELS as ChannelList,
+} from '../shared/api.js';
 
 /**
  * 画面へ渡す細い橋。決められた関数だけを window.akari に置く。
@@ -21,9 +27,33 @@ const CH: typeof ChannelList = {
   openExternal: 'akari:open-external',
   copyText: 'akari:copy-text',
   chatEvent: 'akari:chat-event',
+  settings: 'akari:settings:get',
+  addEndpoint: 'akari:settings:endpoint-add',
+  updateEndpoint: 'akari:settings:endpoint-update',
+  removeEndpoint: 'akari:settings:endpoint-remove',
+  useEndpoint: 'akari:settings:endpoint-use',
+  listModels: 'akari:settings:models',
+  probeEndpoint: 'akari:settings:probe',
+  setAppearance: 'akari:settings:appearance',
+  exportDiagnostics: 'akari:settings:export-diagnostics',
 };
 
 const { contextBridge, ipcRenderer } = electron;
+
+// 渡す項目を決めて写す（画面から余計なものを渡さない）
+const keyInput = (k: KeyInput): KeyInput =>
+  k.mode === 'save'
+    ? { mode: 'save', value: k.value }
+    : k.mode === 'env'
+      ? { mode: 'env', varName: k.varName }
+      : { mode: k.mode };
+const endpointInput = (i: EndpointInput): EndpointInput => ({
+  name: i.name,
+  baseUrl: i.baseUrl,
+  defaultModel: i.defaultModel,
+  timeoutSec: i.timeoutSec,
+  key: keyInput(i.key),
+});
 
 const api: AkariApi = {
   info: () => ipcRenderer.invoke(CH.info),
@@ -56,6 +86,26 @@ const api: AkariApi = {
     }),
   openExternal: (url) => ipcRenderer.invoke(CH.openExternal, url),
   copyText: (text) => ipcRenderer.invoke(CH.copyText, text),
+  settings: () => ipcRenderer.invoke(CH.settings),
+  addEndpoint: (input) => ipcRenderer.invoke(CH.addEndpoint, endpointInput(input)),
+  updateEndpoint: (req) =>
+    ipcRenderer.invoke(CH.updateEndpoint, { id: req.id, input: endpointInput(req.input) }),
+  removeEndpoint: (id) => ipcRenderer.invoke(CH.removeEndpoint, id),
+  useEndpoint: (id) => ipcRenderer.invoke(CH.useEndpoint, id),
+  listModels: (req) =>
+    ipcRenderer.invoke(CH.listModels, {
+      baseUrl: req.baseUrl,
+      key: keyInput(req.key),
+      endpointId: req.endpointId,
+    }),
+  probeEndpoint: (req) => ipcRenderer.invoke(CH.probeEndpoint, { id: req.id, model: req.model }),
+  setAppearance: (patch) =>
+    ipcRenderer.invoke(CH.setAppearance, {
+      theme: patch.theme,
+      density: patch.density,
+      fontScale: patch.fontScale,
+    }),
+  exportDiagnostics: () => ipcRenderer.invoke(CH.exportDiagnostics),
   onChatEvent: (listener) => {
     const wrapped = (_e: electron.IpcRendererEvent, event: ChatEvent) => listener(event);
     ipcRenderer.on(CH.chatEvent, wrapped);

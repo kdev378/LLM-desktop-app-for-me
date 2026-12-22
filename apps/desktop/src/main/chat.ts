@@ -580,6 +580,11 @@ export class ChatService {
   }
 
   /** モデルの決め方: 接続先の既定 > 前に決めたもの > サーバの一覧で最初の会話向けのモデル。 */
+  /** 接続先が変わった・消えた。決めておいたモデルを忘れる（次の送信で選び直す）。 */
+  forgetEndpoint(id: string): void {
+    this.modelCache.delete(id);
+  }
+
   private async pickModel(
     endpoint: ResolvedEndpoint,
     listModels: () => Promise<Array<{ id: string }>>,

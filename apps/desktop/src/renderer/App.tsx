@@ -10,6 +10,7 @@ import type {
 import { akari } from './api';
 import { Banner, ChatView } from './ChatView';
 import { Sidebar, type Lamp } from './Sidebar';
+import { Settings, type SettingsSection } from './Settings';
 import { SidebarIcon } from './icons';
 import { isMac } from './format';
 
@@ -32,6 +33,9 @@ export function App() {
   const [lamp, setLamp] = useState<Lamp>('unknown');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [configNoticeOpen, setConfigNoticeOpen] = useState(true);
+  // 主領域に出すもの。設定は会話の画面と入れ替わる（docs/spec/11-roadmap.md「P7c の設計」）
+  const [screen, setScreen] = useState<'chat' | 'settings'>('chat');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('endpoints');
 
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selectedId;
@@ -174,6 +178,7 @@ export function App() {
 
   const select = useCallback(
     (id: string | null) => {
+      setScreen('chat');
       setSelectedId(id);
       selectedRef.current = id;
       setSendError(null);
@@ -294,6 +299,11 @@ export function App() {
           lamp={lamp}
           onNew={() => select(null)}
           onSelect={select}
+          settingsOpen={screen === 'settings'}
+          onSettings={(section) => {
+            setSettingsSection(section);
+            setScreen('settings');
+          }}
         />
       ) : null}
       <div className="main">
@@ -330,19 +340,33 @@ export function App() {
             </button>
           </div>
         ) : null}
-        <ChatView
-          conversationId={selectedId}
-          view={view}
-          loadError={loadError}
-          run={currentRun}
-          notices={selectedId !== null ? (notices[selectedId] ?? []) : []}
-          sendError={sendError}
-          endpointProblem={info?.endpointProblem ?? null}
-          sending={sending}
-          onSend={send}
-          onStop={stop}
-          actions={{ ...actions, busy: currentRun !== null || sending }}
-        />
+        {screen === 'settings' ? (
+          <Settings
+            section={settingsSection}
+            version={info?.version ?? null}
+            onSection={setSettingsSection}
+            onClose={() => setScreen('chat')}
+            onChanged={(v) => {
+              // 見た目はその場で反映し、接続先の表示は読み直す
+              setInfo((i) => (i ? { ...i, ui: v.ui } : i));
+              void refreshInfo();
+            }}
+          />
+        ) : (
+          <ChatView
+            conversationId={selectedId}
+            view={view}
+            loadError={loadError}
+            run={currentRun}
+            notices={selectedId !== null ? (notices[selectedId] ?? []) : []}
+            sendError={sendError}
+            endpointProblem={info?.endpointProblem ?? null}
+            sending={sending}
+            onSend={send}
+            onStop={stop}
+            actions={{ ...actions, busy: currentRun !== null || sending }}
+          />
+        )}
       </div>
     </div>
   );

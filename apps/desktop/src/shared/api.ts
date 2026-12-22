@@ -17,10 +17,18 @@ export type UiError = {
 
 export type ThemeSetting = 'light' | 'dark' | 'system';
 
+/** 見た目の設定。変えたらすぐ反映する。 */
+export type Appearance = {
+  theme: ThemeSetting;
+  density: 'comfortable' | 'compact';
+  /** 文字の大きさの倍率（0.8〜2）。 */
+  fontScale: number;
+};
+
 export type AppInfo = {
   version: string;
   platform: string;
-  ui: { theme: ThemeSetting; density: 'comfortable' | 'compact'; fontScale: number };
+  ui: Appearance;
   /** 今の接続先。未登録・読めないときは null と、その理由。 */
   endpoint: { name: string; model: string | null; external: boolean } | null;
   endpointProblem: UiError | null;
@@ -120,6 +128,97 @@ export type ChatEvent =
       reachable: boolean;
     };
 
+// ---- 設定画面（docs/spec/11-roadmap.md「P7c の設計」） ----
+
+/**
+ * 鍵の状態。鍵の値そのものは画面へ返さない（docs/spec/09-security.md）。
+ * saved … credentials.json に保存済み / env … 環境変数から読む（present はいま値があるか）
+ */
+export type KeyStatus =
+  { kind: 'none' } | { kind: 'saved' } | { kind: 'env'; varName: string; present: boolean };
+
+/** モデルごとの判定結果。 */
+export type ModelCapabilityView = {
+  model: string;
+  tools: 'native' | 'prompted' | 'none';
+  usageReported: boolean;
+  contextTokens: number | null;
+  probedAt: string;
+};
+
+export type EndpointView = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  /** localhost 以外を指している。 */
+  external: boolean;
+  defaultModel: string | null;
+  /** 最初の応答までの待ち上限（秒）。 */
+  timeoutSec: number;
+  key: KeyStatus;
+  active: boolean;
+  probedModel: string | null;
+  probedAt: string | null;
+  models: ModelCapabilityView[];
+};
+
+export type SettingsView = {
+  endpoints: EndpointView[];
+  ui: Appearance;
+  /** 変更できない理由。null なら変更できる。 */
+  readOnly: UiError | null;
+  configPath: string;
+  credentialsPath: string;
+  /** credentials.json の権限が絞れていないなど。 */
+  credentialsWarning: string | null;
+};
+
+/** 鍵の入れ方。keep は編集のときだけ（今の鍵をそのまま使う）。 */
+export type KeyInput =
+  | { mode: 'keep' }
+  | { mode: 'none' }
+  | { mode: 'save'; value: string }
+  | { mode: 'env'; varName: string };
+
+export type EndpointInput = {
+  name: string;
+  baseUrl: string;
+  defaultModel: string | null;
+  timeoutSec: number;
+  key: KeyInput;
+};
+
+export type EndpointUpdate = { id: string; input: EndpointInput };
+
+/** 保存する前の URL と鍵で、サーバのモデル一覧を取る。 */
+export type ModelListRequest = { baseUrl: string; key: KeyInput; endpointId: string | null };
+
+export type ModelOption = {
+  id: string;
+  contextTokens: number | null;
+  /** 名前から見て会話に使えそうか（埋め込み専用などは false）。 */
+  chatLikely: boolean;
+};
+
+export type ProbeRequest = { id: string; model: string | null };
+
+export type ProbeView = {
+  reachable: boolean;
+  testedModel: string | null;
+  tools: 'native' | 'prompted' | 'none';
+  usageReported: boolean;
+  contextTokens: number | null;
+  notes: string[];
+  error: UiError | null;
+  /** 設定へ保存したか（届かなかったときは保存しない）。 */
+  saved: boolean;
+};
+
+export type ProbeResult = { probe: ProbeView; settings: SettingsView };
+
+/** 書き出した診断。取り消したときは null。 */
+export type ExportResult = { path: string; includes: string[]; excludes: string[] };
+
 export type AkariApi = {
   info(): Promise<Result<AppInfo>>;
   listConversations(): Promise<Result<ConversationSummary[]>>;
@@ -134,6 +233,17 @@ export type AkariApi = {
   /** http / https / mailto だけを既定のブラウザ等で開く。それ以外は開かない。 */
   openExternal(url: string): Promise<Result<null>>;
   copyText(text: string): Promise<Result<null>>;
+  settings(): Promise<Result<SettingsView>>;
+  addEndpoint(input: EndpointInput): Promise<Result<SettingsView>>;
+  updateEndpoint(req: EndpointUpdate): Promise<Result<SettingsView>>;
+  /** 接続先を消す。この接続先のために保存した鍵も消す（ほかの接続先が使っていなければ）。 */
+  removeEndpoint(id: string): Promise<Result<SettingsView>>;
+  useEndpoint(id: string): Promise<Result<SettingsView>>;
+  listModels(req: ModelListRequest): Promise<Result<ModelOption[]>>;
+  probeEndpoint(req: ProbeRequest): Promise<Result<ProbeResult>>;
+  setAppearance(patch: Partial<Appearance>): Promise<Result<SettingsView>>;
+  /** 保存先を選ぶ画面を出して、診断を書き出す。取り消したら null。 */
+  exportDiagnostics(): Promise<Result<ExportResult | null>>;
   /** 生成の出来事を受け取る。戻り値を呼ぶと購読をやめる。 */
   onChatEvent(listener: (event: ChatEvent) => void): () => void;
 };
@@ -156,4 +266,13 @@ export const CHANNELS = {
   openExternal: 'akari:open-external',
   copyText: 'akari:copy-text',
   chatEvent: 'akari:chat-event',
+  settings: 'akari:settings:get',
+  addEndpoint: 'akari:settings:endpoint-add',
+  updateEndpoint: 'akari:settings:endpoint-update',
+  removeEndpoint: 'akari:settings:endpoint-remove',
+  useEndpoint: 'akari:settings:endpoint-use',
+  listModels: 'akari:settings:models',
+  probeEndpoint: 'akari:settings:probe',
+  setAppearance: 'akari:settings:appearance',
+  exportDiagnostics: 'akari:settings:export-diagnostics',
 } as const;

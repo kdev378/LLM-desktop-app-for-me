@@ -26,6 +26,8 @@ export type FakeServer = {
   requests: number;
   /** 最後に受け取った messages の role の並び。 */
   lastRoles: string[];
+  /** 最後に受け取った Authorization ヘッダ。 */
+  lastAuthorization: string | null;
   close: () => Promise<void>;
 };
 
@@ -67,12 +69,32 @@ function planFor(userText: string, n: number, continuing: boolean): Plan {
   return { chunks: ['こんにちは。', '**Akari** です。', '\n\n- 一つ目\n- 二つ目\n'], delayMs: 10 };
 }
 
-export async function startFakeServer(): Promise<FakeServer> {
-  const state = { requests: 0, lastRoles: [] as string[] };
+export type FakeServerOptions = {
+  /** 指定すると、この鍵が Bearer で来ないかぎり 401 を返す。 */
+  apiKey?: string;
+  /** /models が返すモデル。既定は fake-model だけ。 */
+  models?: string[];
+};
+
+export async function startFakeServer(opts: FakeServerOptions = {}): Promise<FakeServer> {
+  const state = {
+    requests: 0,
+    lastRoles: [] as string[],
+    lastAuthorization: null as string | null,
+  };
+  const models = opts.models ?? ['fake-model'];
   const server = http.createServer((req, res) => {
+    state.lastAuthorization = req.headers.authorization ?? null;
+    if (opts.apiKey && req.headers.authorization !== `Bearer ${opts.apiKey}`) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'invalid api key' } }));
+      return;
+    }
     if (req.method === 'GET' && req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ object: 'list', data: [{ id: 'fake-model', object: 'model' }] }));
+      res.end(
+        JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model' })) }),
+      );
       return;
     }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
@@ -123,6 +145,9 @@ export async function startFakeServer(): Promise<FakeServer> {
     },
     get lastRoles() {
       return state.lastRoles;
+    },
+    get lastAuthorization() {
+      return state.lastAuthorization;
     },
     close: () =>
       new Promise((resolve) => {

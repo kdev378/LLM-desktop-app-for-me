@@ -4,7 +4,13 @@
  */
 
 // 設定
-export { loadConfig, saveConfig, type LoadedConfig, type ConfigProblem } from './config/config.js';
+export {
+  loadConfig,
+  saveConfig,
+  updateConfig,
+  type LoadedConfig,
+  type ConfigProblem,
+} from './config/config.js';
 export {
   configSchema,
   defaultConfig,
@@ -42,6 +48,9 @@ export {
   removeEndpoint,
   updateEndpoint,
   isExternalUrl,
+  endpointKeyRef,
+  withProbeResult,
+  type ProbeSaveOptions,
   type ResolvedEndpoint,
   type AddEndpointInput,
 } from './config/endpoints.js';

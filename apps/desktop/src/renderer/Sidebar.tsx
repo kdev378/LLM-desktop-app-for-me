@@ -1,5 +1,6 @@
 import type { AppInfo, ConversationSummary } from '../shared/api';
 import { formatUpdated, isMac } from './format';
+import type { SettingsSection } from './Settings';
 
 export type Lamp = 'unknown' | 'ok' | 'down';
 
@@ -17,9 +18,11 @@ type Props = {
   lamp: Lamp;
   onNew: () => void;
   onSelect: (id: string) => void;
+  settingsOpen: boolean;
+  onSettings: (section: SettingsSection) => void;
 };
 
-/** 左のサイドバー（docs/spec/08-ui.md「画面構成」）。P7a では会話の一覧と接続先だけ。 */
+/** 左のサイドバー（docs/spec/08-ui.md「画面構成」）。会話の一覧、接続先、設定への入口。 */
 export function Sidebar({
   conversations,
   listError,
@@ -28,6 +31,8 @@ export function Sidebar({
   lamp,
   onNew,
   onSelect,
+  settingsOpen,
+  onSettings,
 }: Props) {
   const mod = isMac ? '⌘' : 'Ctrl+';
   return (
@@ -49,7 +54,7 @@ export function Sidebar({
               <button
                 type="button"
                 className="convitem"
-                aria-current={c.id === selectedId ? 'page' : undefined}
+                aria-current={c.id === selectedId && !settingsOpen ? 'page' : undefined}
                 onClick={() => onSelect(c.id)}
                 title={c.title || '（無題）'}
               >
@@ -64,25 +69,48 @@ export function Sidebar({
         </ul>
       )}
       <div className="sidebar-bottom">
-        <EndpointStatus info={info} lamp={lamp} />
+        <EndpointStatus info={info} lamp={lamp} onOpen={() => onSettings('endpoints')} />
+        <button
+          type="button"
+          className="sidebar-settings"
+          aria-current={settingsOpen ? 'page' : undefined}
+          onClick={() => onSettings('endpoints')}
+        >
+          <GearIcon />
+          設定
+        </button>
       </div>
     </nav>
   );
 }
 
-function EndpointStatus({ info, lamp }: { info: AppInfo | null; lamp: Lamp }) {
+/** 接続先の状態。押すと設定の「接続先」を開く（docs/spec/08-ui.md「押すと切替」）。 */
+function EndpointStatus({
+  info,
+  lamp,
+  onOpen,
+}: {
+  info: AppInfo | null;
+  lamp: Lamp;
+  onOpen: () => void;
+}) {
   if (!info) return null;
   if (!info.endpoint) {
     return (
-      <div className="endpoint">
+      <button type="button" className="endpoint" onClick={onOpen} title="接続先を登録する">
         <span className="lamp lamp-down" aria-hidden="true" />
         <span>接続先: 未登録</span>
-      </div>
+      </button>
     );
   }
   const state = LAMP_LABEL[lamp];
   return (
-    <div className="endpoint" title={`接続先の状態: ${state}`}>
+    <button
+      type="button"
+      className="endpoint"
+      onClick={onOpen}
+      title={`接続先の状態: ${state}（押すと接続先の設定を開く）`}
+    >
       <span className={`lamp lamp-${lamp}`} aria-hidden="true" />
       <span className="endpoint-text">
         <span className="endpoint-name">
@@ -92,6 +120,20 @@ function EndpointStatus({ info, lamp }: { info: AppInfo | null; lamp: Lamp }) {
         </span>
         {info.endpoint.model ? <span className="endpoint-model">{info.endpoint.model}</span> : null}
       </span>
-    </div>
+    </button>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 }

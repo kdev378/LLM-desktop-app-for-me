@@ -15,6 +15,9 @@ import {
   saveCredentials,
   resolveKey,
   readJson,
+  updateConfig,
+  withProbeResult,
+  endpointKeyRef,
 } from '../dist/index.js';
 
 async function tmpHome(): Promise<string> {
@@ -175,4 +178,76 @@ test('原子的書き込みで一時ファイルが残らない', async () => {
   await saveConfig(defaultConfig(), home);
   assert.deepEqual(await fs.readdir(home), ['config.json']);
   assert.equal((await readJson(path.join(home, 'config.json'))).status, 'ok');
+});
+
+test('updateConfig は保存の直前に読み直し、別の書き込みを古い写しで消さない', async () => {
+  const home = await tmpHome();
+  const first = addEndpoint(defaultConfig(), { name: 'A', baseUrl: 'http://localhost:1/v1' });
+  await saveConfig(first.config, home);
+  // 画面が A だけの写しを持っている間に、CLI が B を足した
+  const stale = (await loadConfig(home)).config;
+  const cli = addEndpoint(stale, { name: 'B', baseUrl: 'http://localhost:2/v1' });
+  await saveConfig(cli.config, home);
+  await updateConfig((c) => ({ ...c, ui: { ...c.ui, theme: 'dark' } }), home);
+  const after = (await loadConfig(home)).config;
+  assert.deepEqual(
+    after.endpoints.map((e) => e.name),
+    ['A', 'B'],
+  );
+  assert.equal(after.ui.theme, 'dark');
+});
+
+test('updateConfig は読み取り専用の設定と、不正な項目のある設定を書き換えない', async () => {
+  const home = await tmpHome();
+  const file = path.join(home, 'config.json');
+  await fs.writeFile(file, JSON.stringify({ schemaVersion: 999, ui: { theme: 'light' } }));
+  await assert.rejects(
+    updateConfig((c) => c, home),
+    (e: Error & { code?: string }) => e.code === 'config.readOnly',
+  );
+  const broken = JSON.stringify({ schemaVersion: 1, agent: { maxSteps: 9999 } });
+  await fs.writeFile(file, broken);
+  await assert.rejects(
+    updateConfig((c) => ({ ...c, ui: { ...c.ui, theme: 'dark' } }), home),
+    (e: Error & { code?: string }) => e.code === 'config.invalidFile',
+  );
+  // 利用者のファイルは元のまま
+  assert.equal(await fs.readFile(file, 'utf8'), broken);
+});
+
+test('判定の結果はモデルごとに残り、手で指定した文脈長が優先される', () => {
+  const { config, endpoint } = addEndpoint(defaultConfig(), {
+    name: 'L',
+    baseUrl: 'http://localhost:1/v1',
+  });
+  const base = {
+    reachable: true,
+    models: [],
+    usageReported: true,
+    streamsToolCalls: false,
+    notes: [],
+  };
+  const a = withProbeResult(
+    config,
+    endpoint.id,
+    { ...base, tools: 'native', contextTokens: 8192, testedModel: 'm1' },
+    { probedAt: 't1' },
+  );
+  const b = withProbeResult(
+    a,
+    endpoint.id,
+    { ...base, tools: 'prompted', contextTokens: null, testedModel: 'm2' },
+    { probedAt: 't2', contextTokens: 4096 },
+  );
+  const caps = b.endpoints[0]!.capabilities;
+  assert.equal(caps.tools, 'prompted');
+  assert.equal(caps.probedModel, 'm2');
+  assert.equal(caps.byModel.m1!.contextTokens, 8192);
+  assert.equal(caps.byModel.m2!.contextTokens, 4096);
+  assert.equal(caps.byModel.m2!.probedAt, 't2');
+});
+
+test('鍵の保存名は記号を _ に置き換える', () => {
+  assert.equal(endpointKeyRef('ローカル LM'), 'key______LM');
+  assert.equal(endpointKeyRef('open-ai_2'), 'key_open-ai_2');
 });

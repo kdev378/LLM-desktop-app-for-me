@@ -2,6 +2,7 @@ import { AkariError } from '../util/errors.js';
 import { shortId } from '../util/ids.js';
 import { endpointSchema, describeIssues, type Config, type Endpoint } from './schema.js';
 import { loadCredentials, resolveKey } from './credentials.js';
+import type { EndpointProbeResult } from '../provider/types.js';
 
 /**
  * 接続先の操作と、実行用の形への解決。仕様: docs/spec/02-provider.md
@@ -136,4 +137,61 @@ export function updateEndpoint(config: Config, id: string, patch: Partial<Endpoi
     ...config,
     endpoints: config.endpoints.map((e) => (e.id === id ? { ...e, ...patch } : e)),
   };
+}
+
+/**
+ * 接続先の鍵を credentials.json に置くときのキー名。CLI と設定画面で同じ名前にする
+ * （どちらで入れた鍵も、もう片方から差し替え・削除できるように）。
+ */
+export function endpointKeyRef(name: string): string {
+  return `key_${name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
+
+export type ProbeSaveOptions = {
+  /** 手で指定した文脈長。判定で取れた値より優先する。 */
+  contextTokens?: number | null;
+  probedAt?: string;
+};
+
+/**
+ * 判定の結果を接続先の capabilities に書き込んだ新しい Config を返す。呼び出し側が保存する。
+ * `akari config endpoints probe` と設定画面の「判定する」で同じ書き方にするため、ここに置く。
+ * - 上の tools / probedModel は「最後に判定したモデル」の写し
+ * - byModel はモデルごとに残す（モデルを行き来しても判定し直さないため）
+ */
+export function withProbeResult(
+  config: Config,
+  endpointId: string,
+  result: EndpointProbeResult,
+  opts: ProbeSaveOptions = {},
+): Config {
+  const target = config.endpoints.find((e) => e.id === endpointId);
+  if (!target)
+    throw new AkariError('endpoint.notFound', `接続先 "${endpointId}" が見つかりません。`);
+  const probedAt = opts.probedAt ?? new Date().toISOString();
+  const manual = opts.contextTokens ?? null;
+  return updateEndpoint(config, endpointId, {
+    capabilities: {
+      ...target.capabilities,
+      tools: result.tools,
+      usageReported: result.usageReported,
+      streamsToolCalls: result.streamsToolCalls,
+      probedAt,
+      probedModel: result.testedModel,
+      byModel: {
+        ...target.capabilities.byModel,
+        ...(result.testedModel
+          ? {
+              [result.testedModel]: {
+                tools: result.tools,
+                usageReported: result.usageReported,
+                streamsToolCalls: result.streamsToolCalls,
+                contextTokens: manual ?? result.contextTokens,
+                probedAt,
+              },
+            }
+          : {}),
+      },
+    },
+  });
 }

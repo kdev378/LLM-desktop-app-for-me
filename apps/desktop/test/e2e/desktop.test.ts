@@ -76,18 +76,27 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
     assert.equal(probe.buffer, 'undefined');
     assert.equal(probe.ipcRenderer, false);
     assert.deepEqual(probe.akariKeys, [
+      'addEndpoint',
       'continueMessage',
       'copyText',
       'editMessage',
+      'exportDiagnostics',
       'info',
       'listConversations',
+      'listModels',
       'onChatEvent',
       'openConversation',
       'openExternal',
+      'probeEndpoint',
       'regenerate',
+      'removeEndpoint',
       'selectBranch',
       'send',
+      'setAppearance',
+      'settings',
       'stop',
+      'updateEndpoint',
+      'useEndpoint',
     ]);
     // おかしな引数は、メインで値として断られる（例外で落ちない・何も書かない）
     const bad = await page.evaluate(async () => {
@@ -97,10 +106,21 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
         a.continueMessage({ conversationId: 'A'.repeat(500), messageId: 'x' }),
         a.selectBranch({ conversationId: 'NOPE', messageId: 'NOPE' }),
         a.editMessage({ conversationId: 'NOPE', messageId: 'NOPE', text: 1 as unknown as string }),
+        // 足すときに「今の鍵のまま」は使えない・範囲外の見た目・無い接続先
+        a.addEndpoint({
+          name: 'x',
+          baseUrl: 'http://localhost:1/v1',
+          defaultModel: null,
+          timeoutSec: 10,
+          key: { mode: 'keep' },
+        }),
+        a.setAppearance({ theme: 'neon' as unknown as 'dark' }),
+        a.setAppearance({ fontScale: 5 }),
+        a.useEndpoint('NOPE'),
       ]);
       return r.map((x) => x.ok);
     });
-    assert.deepEqual(bad, [false, false, false, false]);
+    assert.deepEqual(bad, [false, false, false, false, false, false, false, false]);
     assert.match(String(probe.fetchExternal), /^blocked/);
     assert.match(String(probe.fetchLocal), /^blocked/);
     assert.equal(probe.windowOpen, 'denied');

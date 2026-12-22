@@ -122,7 +122,9 @@ body {
 }
 
 button,
-textarea {
+textarea,
+input,
+select {
   font: inherit;
   color: inherit;
 }
@@ -370,7 +372,7 @@ textarea {
 .sidebar-bottom {
   border-top: 1px solid var(--border);
   margin-top: auto;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2);
   font-size: 0.857rem;
 }
 
@@ -378,6 +380,40 @@ textarea {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.endpoint:hover,
+.sidebar-settings:hover {
+  background: var(--hover);
+}
+
+.sidebar-settings {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text-sub);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-settings[aria-current='page'] {
+  background: var(--selected);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .endpoint-text {
@@ -876,4 +912,349 @@ textarea {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ---- 設定画面（docs/spec/11-roadmap.md「P7c の設計」） ---- */
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.settings-nav {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4) var(--space-2) 56px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-tab {
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  padding: 4px 16px;
+  background: transparent;
+  color: var(--text-sub);
+  cursor: pointer;
+}
+
+.settings-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.settings-tab[aria-current='true'] {
+  background: var(--selected);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.settings-column {
+  max-width: 680px;
+}
+
+.settings-h2 {
+  margin: 0 0 var(--space-1);
+  font-size: 1.286rem;
+  font-weight: 600;
+}
+
+.settings-h3 {
+  margin: 0 0 var(--space-3);
+  font-size: 1.143rem;
+  font-weight: 600;
+}
+
+.settings-lead {
+  margin: 0 0 var(--space-4);
+  color: var(--text-sub);
+}
+
+.settings-empty {
+  color: var(--text-sub);
+}
+
+.settings-hint {
+  margin: var(--space-1) 0 0;
+  color: var(--text-sub);
+  font-size: 0.857rem;
+}
+
+.settings-list {
+  padding-left: 1.2em;
+}
+
+.settings-foot {
+  margin-top: var(--space-6);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  color: var(--text-sub);
+  font-size: 0.857rem;
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.93em;
+  overflow-wrap: anywhere;
+}
+
+.warn-text {
+  margin: var(--space-1) 0 0;
+  color: var(--warn);
+  font-size: 0.857rem;
+}
+
+.eplist {
+  list-style: none;
+  margin: 0 0 var(--space-3);
+  padding: 0;
+}
+
+.epcard {
+  margin-bottom: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--surface);
+}
+
+.epcard-active {
+  border-color: var(--accent);
+}
+
+.epcard-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.epcard-name {
+  font-weight: 600;
+}
+
+.badge-active {
+  border-radius: var(--radius-pill);
+  padding: 0 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.714rem;
+  font-weight: 600;
+}
+
+.epcard-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px var(--space-3);
+  margin: 0 0 var(--space-3);
+  font-size: 0.929rem;
+}
+
+.epcard-facts dt {
+  color: var(--text-sub);
+}
+
+.epcard-facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.btn-danger {
+  background: var(--danger);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.confirm {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-small);
+  background: var(--danger-surface);
+}
+
+.confirm p {
+  margin: 0;
+}
+
+.probe {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+
+.probe-ok {
+  border-color: var(--success);
+}
+
+.probe-ng {
+  border-color: var(--danger);
+  background: var(--danger-surface);
+}
+
+.probe p {
+  margin: 0 0 var(--space-1);
+}
+
+.probe-title {
+  font-weight: 600;
+}
+
+.probe-facts,
+.probe-notes {
+  margin: 0 0 var(--space-1);
+  padding-left: 1.2em;
+}
+
+.probe-notes {
+  color: var(--text-sub);
+  font-size: 0.857rem;
+}
+
+.probe summary {
+  cursor: pointer;
+  color: var(--text-sub);
+  font-size: 0.857rem;
+}
+
+.export-path {
+  font-weight: 600;
+}
+
+.epform {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.epform .field {
+  margin: 0;
+}
+
+.field > label,
+.field legend {
+  padding: 0;
+  font-weight: 600;
+  font-size: 0.929rem;
+}
+
+.field legend {
+  margin-bottom: var(--space-1);
+}
+
+.field summary {
+  cursor: pointer;
+  color: var(--text-sub);
+  margin-bottom: var(--space-1);
+}
+
+.field input:not([type='radio']),
+.field select {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+}
+
+.field input[type='number'] {
+  max-width: 10em;
+}
+
+.field input:focus-visible,
+.field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+.field-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin-bottom: var(--space-1);
+}
+
+.radios label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  cursor: pointer;
+}
+
+.radios input {
+  accent-color: var(--accent);
+}
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  align-self: flex-start;
+}
+
+.segmented label {
+  position: relative;
+  padding: 4px 16px;
+  border-radius: var(--radius-pill);
+  color: var(--text-sub);
+  cursor: pointer;
+}
+
+.segmented label:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.segmented label.is-on {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.segmented label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.segmented input:disabled {
+  cursor: default;
 }

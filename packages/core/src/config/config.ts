@@ -24,6 +24,11 @@ export type LoadedConfig = {
   config: Config;
   /** 未来のバージョンで作られていた場合 true。書き込みを拒否する。 */
   readOnly: boolean;
+  /**
+   * ファイルはあるが不正な項目があり、既定の設定で動いている場合 true。
+   * このまま保存すると利用者の設定を既定で上書きしてしまうため、updateConfig は書き込みを断る。
+   */
+  usedDefaults?: boolean;
   /** 起動時に利用者へ見せるべき問題。空なら問題なし。 */
   problems: ConfigProblem[];
 };
@@ -99,7 +104,7 @@ export async function loadConfig(root?: string): Promise<LoadedConfig> {
       message: '設定に不正な項目があります。設定画面で直してください。',
       detail: describeIssues(parsed.error).join('\n'),
     });
-    return { config: defaultConfig(), readOnly: false, problems };
+    return { config: defaultConfig(), readOnly: false, usedDefaults: true, problems };
   }
 
   const config = parsed.data;
@@ -119,7 +124,7 @@ export async function loadConfig(root?: string): Promise<LoadedConfig> {
   return { config, readOnly: false, problems };
 }
 
-export async function saveConfig(config: Config, root?: string): Promise<void> {
+export async function saveConfig(config: Config, root?: string): Promise<Config> {
   const parsed = configSchema.safeParse(config);
   if (!parsed.success) {
     throw new AkariError('config.invalid', '設定を保存できません。値が有効な範囲を外れています。', {
@@ -132,6 +137,38 @@ export async function saveConfig(config: Config, root?: string): Promise<void> {
     ...parsed.data,
     schemaVersion: CONFIG_SCHEMA_VERSION,
   });
+  return parsed.data;
+}
+
+/**
+ * 設定を1か所だけ変えて保存する。保存の直前に毎回ファイルを読み直す。
+ * 開いたままの画面が持っている古い写しで、CLI が同時に書いた内容を上書きしないため。
+ * 読み取り専用（新しい版の設定）と、不正な項目があって既定で動いているときは書き込まない。
+ */
+export async function updateConfig(
+  mutate: (config: Config) => Config | Promise<Config>,
+  root?: string,
+): Promise<Config> {
+  const loaded = await loadConfig(root);
+  if (loaded.readOnly) {
+    throw new AkariError(
+      'config.readOnly',
+      '新しいバージョンのAkariで作られた設定のため、変更できません。',
+      { hint: 'Akari を更新するか、config.json を退避してください。' },
+    );
+  }
+  if (loaded.usedDefaults) {
+    throw new AkariError(
+      'config.invalidFile',
+      '設定ファイルに不正な項目があるため、上書きしないよう変更を止めています。',
+      {
+        hint: 'config.json の問題の項目を直してください（akari config list で確認できます）。',
+        detail: loaded.problems.map((p) => p.detail ?? p.message).join('\n'),
+      },
+    );
+  }
+  const next = await mutate(structuredClone(loaded.config));
+  return saveConfig(next, root);
 }
 
 /**

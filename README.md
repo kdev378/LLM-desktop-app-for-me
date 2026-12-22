@@ -50,8 +50,9 @@ node apps/cli/dist/index.js undo                        # 元に戻す
 
 作業フォルダの外は触れません。書き込みとコマンド実行は承認制で、実行単位で取り消せます。
 
-ハーネスAPI・MCP・記憶・Web・デスクトップアプリはまだありません
-（`docs/spec/11-roadmap.md` の P2 以降）。
+外部のツールから頼む口（ハーネスAPI・MCP）、作業フォルダの索引（記憶）、Web 検索もあります。
+デスクトップアプリ（`pnpm desktop`）は Chat と設定画面（接続先・見た目・診断の書き出し）まで。
+Work / Code の画面はまだありません（`docs/spec/11-roadmap.md` の P8）。
 
 実装の順序と、各段階で何が確かめられるようになるかは
 [`docs/spec/11-roadmap.md`](docs/spec/11-roadmap.md) にある。
