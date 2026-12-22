@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ConversationStore } from '@akari/core';
+import type { Page } from 'playwright-core';
 import {
   launch,
   makeHome,
@@ -75,15 +76,31 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
     assert.equal(probe.buffer, 'undefined');
     assert.equal(probe.ipcRenderer, false);
     assert.deepEqual(probe.akariKeys, [
+      'continueMessage',
       'copyText',
+      'editMessage',
       'info',
       'listConversations',
       'onChatEvent',
       'openConversation',
       'openExternal',
+      'regenerate',
+      'selectBranch',
       'send',
       'stop',
     ]);
+    // おかしな引数は、メインで値として断られる（例外で落ちない・何も書かない）
+    const bad = await page.evaluate(async () => {
+      const a = window.akari;
+      const r = await Promise.all([
+        a.regenerate({ conversationId: '../../etc', messageId: 'x' }),
+        a.continueMessage({ conversationId: 'A'.repeat(500), messageId: 'x' }),
+        a.selectBranch({ conversationId: 'NOPE', messageId: 'NOPE' }),
+        a.editMessage({ conversationId: 'NOPE', messageId: 'NOPE', text: 1 as unknown as string }),
+      ]);
+      return r.map((x) => x.ok);
+    });
+    assert.deepEqual(bad, [false, false, false, false]);
     assert.match(String(probe.fetchExternal), /^blocked/);
     assert.match(String(probe.fetchLocal), /^blocked/);
     assert.equal(probe.windowOpen, 'denied');
@@ -392,6 +409,133 @@ test('開いている間に CLI で作った会話も、窓に戻ると一覧に
     await conv.append({ role: 'user', content: [{ type: 'text', text: 'CLI からの会話' }] });
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.locator('.convitem', { hasText: 'CLI からの会話' }).waitFor();
+  } finally {
+    await app.close();
+  }
+});
+
+// ---------------- 枝・編集・再生成・「続ける」（P7b） ----------------
+
+const answers = (page: Page) => page.locator('.msg-assistant:not(.msg-live) .md');
+
+test('再生成すると前の答えを残したまま 2 / 2 になり、切り替えた枝は開き直しても保たれる', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  let { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'COUNT 質問');
+    await page.locator('.msg-meta', { hasText: 'fake-model' }).waitFor();
+    assert.equal(await answers(page).last().innerText(), '答え1');
+
+    await page.locator('.msg-assistant button', { hasText: '再生成' }).click();
+    await page.locator('.msg-assistant .md', { hasText: '答え2' }).waitFor();
+    await page.locator('.msg-assistant .branch', { hasText: '2 / 2' }).waitFor();
+    // 利用者の発言は二重に出ない
+    assert.equal(await page.locator('.msg-user .bubble').count(), 1);
+
+    await page.getByRole('button', { name: '前の版' }).click();
+    await page.locator('.msg-assistant .branch', { hasText: '1 / 2' }).waitFor();
+    assert.equal(await answers(page).last().innerText(), '答え1');
+
+    await app.close();
+    ({ app, page } = await launch(home));
+    await page.locator('.convitem').first().click();
+    await page.locator('.msg-assistant .branch', { hasText: '1 / 2' }).waitFor();
+    assert.equal(await answers(page).last().innerText(), '答え1');
+  } finally {
+    await app.close();
+  }
+});
+
+test('発言を編集すると新しい枝で送り直し、元の発言とその後の会話は残る', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  const { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'COUNT 最初の質問');
+    await page.locator('.msg-meta', { hasText: 'fake-model' }).waitFor();
+    await sendMessage(page, 'COUNT 次の質問');
+    await page.locator('.msg-meta', { hasText: 'fake-model' }).nth(1).waitFor();
+
+    const first = page.locator('.msg-user', { hasText: '最初の質問' });
+    await first.hover();
+    await first.getByRole('button', { name: '編集' }).click();
+    const box = page.getByRole('textbox', { name: '書き直す発言' });
+    await box.fill('COUNT 直した質問');
+    await box.press('Enter');
+
+    await page.locator('.msg-assistant .md', { hasText: '答え3' }).waitFor();
+    await page.locator('.msg-user .branch', { hasText: '2 / 2' }).waitFor();
+    const bubbles = await page.locator('.msg-user .bubble').allInnerTexts();
+    assert.deepEqual(bubbles, ['COUNT 直した質問']);
+
+    // 元の枝へ戻ると、元の発言と、その後のやり取りがそのまま出る
+    await page.locator('.msg-user').getByRole('button', { name: '前の版' }).click();
+    await page.locator('.msg-user .branch', { hasText: '1 / 2' }).waitFor();
+    assert.deepEqual(await page.locator('.msg-user .bubble').allInnerTexts(), [
+      'COUNT 最初の質問',
+      'COUNT 次の質問',
+    ]);
+    assert.deepEqual(await answers(page).allInnerTexts(), ['答え1', '答え2']);
+
+    // Esc で編集をやめると、何も送られない
+    const before = srv.requests;
+    await page.locator('.msg-user').first().hover();
+    await page.locator('.msg-user').first().getByRole('button', { name: '編集' }).click();
+    await page.getByRole('textbox', { name: '書き直す発言' }).press('Escape');
+    await page.getByRole('textbox', { name: '書き直す発言' }).waitFor({ state: 'detached' });
+    assert.equal(srv.requests, before);
+  } finally {
+    await app.close();
+  }
+});
+
+test('「続ける」は止まった応答に同じ吹き出しで書き足し、途中までの応答を末尾にそのまま渡す', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  let { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'SLOW で書いて');
+    await page.locator('.msg-live .md', { hasText: '段落3の文' }).waitFor();
+    // 生成中は再生成などを押せない（ボタンは出ていない・または押せない）
+    await page.locator('.composer button', { hasText: '停止' }).click();
+    await page.locator('.endmark', { hasText: '途中で停止しました' }).waitFor();
+
+    await page.getByRole('button', { name: '続ける' }).click();
+    await page.locator('.msg-assistant .md', { hasText: '最後の段落です。' }).waitFor();
+    await page.locator('.composer button', { hasText: '送信' }).waitFor();
+    assert.deepEqual(srv.lastRoles, ['user', 'assistant'], '途中までの応答が末尾に来る');
+
+    const all = await answers(page).allInnerTexts();
+    assert.equal(all.length, 1, '応答は1件のまま');
+    assert.ok(all[0]!.startsWith('段落1の文。'), all[0]);
+    assert.ok(all[0]!.includes('（続き）最後の段落です。'), all[0]);
+    assert.equal(await page.locator('.endmark').count(), 0, '止まった印は消える');
+    // 続きを書いた応答も、再生成できる
+    await page.locator('.msg-assistant button', { hasText: '再生成' }).waitFor();
+
+    await app.close();
+    ({ app, page } = await launch(home));
+    await page.locator('.convitem').first().click();
+    await page.locator('.msg-assistant .md', { hasText: '最後の段落です。' }).waitFor();
+    assert.equal(await answers(page).count(), 1);
+    assert.equal(await page.locator('.banner').count(), 0, '読み直しても知らせは出ない');
+  } finally {
+    await app.close();
+  }
+});
+
+test('続きではなく最初から書き直すサーバでは、そのことを知らせる', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  const { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'SLOW RESTART');
+    await page.locator('.msg-live .md', { hasText: '段落4の文' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.endmark', { hasText: '途中で停止しました' }).waitFor();
+    await page.getByRole('button', { name: '続ける' }).click();
+    await page.locator('.banner', { hasText: '「続きから書く」に対応していない' }).waitFor();
   } finally {
     await app.close();
   }

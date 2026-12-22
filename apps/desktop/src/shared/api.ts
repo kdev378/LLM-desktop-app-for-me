@@ -58,6 +58,12 @@ export type DisplayMessage = {
   /** アプリ（プロセス）が途中で終わったため、ここで止まっている。 */
   interrupted?: boolean;
   error?: DisplayError;
+  /** 同じ位置に版が複数あるとき（編集・再生成でできた兄弟）。index は 1 から。 */
+  branch?: { index: number; count: number; prevId?: string; nextId?: string };
+  canEdit?: boolean;
+  canRegenerate?: boolean;
+  /** 止まった応答で、続きを書ける（停止・アプリの終了・長さの上限）。 */
+  canContinue?: boolean;
 };
 
 /** 実行中の生成。画面を再読み込みしても、ここから表示を戻せる。 */
@@ -67,7 +73,9 @@ export type RunState = {
   /** queued: 同時実行の上限で待っている / waiting: 最初の文字を待っている / streaming: 届いている */
   phase: 'queued' | 'waiting' | 'streaming';
   startedAt: number;
+  /** 今回の利用者の発言。再生成と「続ける」では空（吹き出しを出さない）。 */
   userText: string;
+  /** 応答の本文。「続ける」では、止まった応答の本文から始まる。 */
   text: string;
   reasoning: string;
 };
@@ -88,6 +96,12 @@ export type SendRequest = {
 };
 
 export type SendResult = { conversationId: string; runId: string };
+
+/** 会話の中の1件を指す（再生成・「続ける」・枝の切り替え）。 */
+export type MessageRequest = { conversationId: string; messageId: string };
+
+/** 自分の発言を書き直して送り直す。 */
+export type EditRequest = MessageRequest & { text: string };
 
 export type RunEndReason = 'done' | 'aborted' | 'error';
 
@@ -112,6 +126,11 @@ export type AkariApi = {
   openConversation(id: string): Promise<Result<ConversationView>>;
   send(req: SendRequest): Promise<Result<SendResult>>;
   stop(runId: string): Promise<Result<null>>;
+  editMessage(req: EditRequest): Promise<Result<SendResult>>;
+  regenerate(req: MessageRequest): Promise<Result<SendResult>>;
+  continueMessage(req: MessageRequest): Promise<Result<SendResult>>;
+  /** 表示する枝を、指定した版（とその枝のいちばん新しい続き）に切り替える。 */
+  selectBranch(req: MessageRequest): Promise<Result<ConversationView>>;
   /** http / https / mailto だけを既定のブラウザ等で開く。それ以外は開かない。 */
   openExternal(url: string): Promise<Result<null>>;
   copyText(text: string): Promise<Result<null>>;
@@ -130,6 +149,10 @@ export const CHANNELS = {
   openConversation: 'akari:conversations:open',
   send: 'akari:chat:send',
   stop: 'akari:chat:stop',
+  edit: 'akari:chat:edit',
+  regenerate: 'akari:chat:regenerate',
+  continueMessage: 'akari:chat:continue',
+  selectBranch: 'akari:conversations:select-branch',
   openExternal: 'akari:open-external',
   copyText: 'akari:copy-text',
   chatEvent: 'akari:chat-event',

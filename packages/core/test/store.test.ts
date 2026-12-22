@@ -493,3 +493,109 @@ test('診断の会話の件数は、ファイルの数ではなく会話の数',
   const d = await collectDiagnostics({ root, probe: false });
   assert.equal(d.storage.conversations, 2);
 });
+
+// ---------------- 枝と「続ける」（04-chat.md「枝」「停止」） ----------------
+
+test('編集・再生成は兄弟として枝を生やし、古い枝は消えない。切り替えは再読込でも保たれる', async () => {
+  const { root, store } = await tmpStore();
+  const conv = await store.create({ kind: 'chat', workspace: null });
+  const u1 = await conv.append({ role: 'user', content: text('質問') });
+  const a1 = await conv.append({ role: 'assistant', content: text('答え1') });
+  // 再生成: 同じ質問の子として2つ目の答え
+  const a2 = await conv.append({ role: 'assistant', content: text('答え2') }, { parentId: u1.id });
+  assert.deepEqual(
+    conv.children(u1.id).map((m) => m.id),
+    [a1.id, a2.id],
+  );
+  assert.equal(conv.header.activeLeafId, a2.id);
+  // 編集: 先頭の発言の兄弟（親は無し）
+  const u2 = await conv.append({ role: 'user', content: text('質問を直した') }, { parentId: null });
+  assert.deepEqual(
+    conv.children(null).map((m) => m.id),
+    [u1.id, u2.id],
+  );
+  assert.deepEqual(
+    conv.thread().map((m) => m.id),
+    [u2.id],
+  );
+
+  // 古い枝へ戻る。末端は、各段でいちばん新しい子（答え2）
+  await conv.setActiveLeaf(conv.latestLeaf(u1.id));
+  assert.deepEqual(
+    conv.thread().map((m) => m.id),
+    [u1.id, a2.id],
+  );
+  await conv.setActiveLeaf(a1.id);
+
+  const opened = await new ConversationStore(root).open(conv.id);
+  assert.deepEqual(
+    opened.thread().map((m) => (m.content[0] as { text: string }).text),
+    ['質問', '答え1'],
+  );
+  assert.equal(opened.all().length, 4, '4件とも残る');
+  assert.deepEqual(opened.problems, []);
+  await assert.rejects(() => opened.setActiveLeaf('NOPE'));
+});
+
+test('「続ける」は同じメッセージに書き足し、読み直しても1件のまま、知らせも出ない', async () => {
+  const { root, store } = await tmpStore();
+  const conv = await store.create({ kind: 'chat', workspace: null });
+  await conv.append({ role: 'user', content: text('長く書いて') });
+  const base = await conv.append({
+    role: 'assistant',
+    content: text('前半。'),
+    meta: { finishReason: 'aborted', durationMs: 1000, model: 'm' },
+  });
+  const rec = conv.continuationRecorder(base.id, { model: 'm', endpointId: 'ep' });
+  await rec.runStarted('RUN2');
+  await rec.record('RUN2', { id: 'IGNORED', role: 'user', text: '無視される' });
+  await rec.record('RUN2', {
+    id: 'NEWID',
+    role: 'assistant',
+    text: '後半。',
+    finishReason: 'stop',
+    durationMs: 500,
+    step: 1,
+  });
+  await rec.runEnded('RUN2', 'done');
+
+  const opened = await new ConversationStore(root).open(conv.id);
+  const thread = opened.thread();
+  assert.equal(thread.length, 2);
+  const last = thread[1]!;
+  assert.equal(last.id, base.id, '同じメッセージ');
+  assert.equal((last.content[0] as { text: string }).text, '前半。後半。');
+  assert.equal(last.meta.finishReason, 'stop');
+  assert.equal(last.meta.durationMs, 1500);
+  assert.equal(last.meta.createdAt, base.meta.createdAt, '作られた時刻は変えない');
+  assert.ok(last.meta.revisedAt);
+  assert.deepEqual(opened.problems, []);
+  // 元の行もファイルに残っている（書き直さない）
+  const lines = (await fs.readFile(store.messagesPath(conv.id), 'utf8')).trim().split('\n');
+  assert.equal(lines.length, 3);
+});
+
+test('「続ける」の途中で落ちても、書き足した分までが同じ吹き出しに残る', async () => {
+  const { root, store } = await tmpStore();
+  const conv = await store.create({ kind: 'chat', workspace: null });
+  await conv.append({ role: 'user', content: text('長く書いて') });
+  const base = await conv.append({
+    role: 'assistant',
+    content: text('前半。'),
+    meta: { finishReason: 'aborted' },
+  });
+  const rec = conv.continuationRecorder(base.id, { model: 'm', endpointId: 'ep' });
+  await rec.inflight('RUN3', { text: '後半の途', reasoning: '', step: 1 });
+  // 書いたプロセスが落ちたことにする
+  const file = store.inflightPath(conv.id);
+  const inflight = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(inflight.revises, base.id);
+  await fs.writeFile(file, JSON.stringify({ ...inflight, pid: await deadPid() }));
+
+  const opened = await new ConversationStore(root).open(conv.id);
+  const thread = opened.thread();
+  assert.equal(thread.length, 2, '新しいメッセージは増えない');
+  assert.equal((thread[1]!.content[0] as { text: string }).text, '前半。後半の途');
+  assert.equal(thread[1]!.meta.interrupted, 'process-exit');
+  assert.ok(opened.problems.some((p) => /続ける/.test(p.message)));
+});

@@ -14,7 +14,13 @@ import {
   type WebContents,
 } from 'electron';
 import { akariHome, createLogger, loadConfig, type Logger } from '@akari/core';
-import { CHANNELS, type ChatEvent, type Result, type SendRequest } from '../shared/api.js';
+import {
+  CHANNELS,
+  type ChatEvent,
+  type MessageRequest,
+  type Result,
+  type SendRequest,
+} from '../shared/api.js';
 import { ChatService, toUiError } from './chat.js';
 import {
   APP_ENTRY,
@@ -225,6 +231,13 @@ function registerIpc(chat: ChatService, logger: Logger): void {
   handle(CHANNELS.listConversations, () => chat.list());
   handle(CHANNELS.openConversation, (_e, id) => chat.open(asString(id, 64)));
   handle(CHANNELS.send, (_e, raw) => chat.send(asSendRequest(raw)));
+  handle(CHANNELS.edit, (_e, raw) => {
+    const r = asMessageRequest(raw);
+    return chat.edit({ ...r, text: asString((raw as Record<string, unknown>).text, 1_000_000) });
+  });
+  handle(CHANNELS.regenerate, (_e, raw) => chat.regenerate(asMessageRequest(raw)));
+  handle(CHANNELS.continueMessage, (_e, raw) => chat.continue(asMessageRequest(raw)));
+  handle(CHANNELS.selectBranch, (_e, raw) => chat.selectBranch(asMessageRequest(raw)));
   handle(CHANNELS.stop, (_e, runId) => {
     chat.stop(asString(runId, 64));
     return null;
@@ -245,6 +258,15 @@ function registerIpc(chat: ChatService, logger: Logger): void {
 function asString(v: unknown, max: number): string {
   if (typeof v !== 'string' || v.length > max) throw new Error('引数の形が正しくありません。');
   return v;
+}
+
+function asMessageRequest(raw: unknown): MessageRequest {
+  if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
+  const r = raw as Record<string, unknown>;
+  return {
+    conversationId: asString(r.conversationId, 64),
+    messageId: asString(r.messageId, 64),
+  };
 }
 
 function asSendRequest(raw: unknown): SendRequest {

@@ -1,32 +1,209 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { DisplayMessage, RunState } from '../shared/api';
 import { akari } from './api';
 import { Markdown } from './Markdown';
 import { formatSeconds, useNow } from './format';
 import { LampIcon } from './icons';
 
+/** メッセージへの操作。どれも、その会話が生成中でないときだけ押せる。 */
+export type MessageActions = {
+  /** 生成中・送信中など、いまは操作を受け付けない。 */
+  busy: boolean;
+  onEdit: (messageId: string, text: string) => Promise<boolean>;
+  onRegenerate: (messageId: string) => void;
+  onContinue: (messageId: string) => void;
+  onSelectBranch: (messageId: string) => void;
+};
+
 /** 1件のメッセージ。利用者の発言は吹き出し、応答は全幅の本文。 */
-export function MessageItem({ message }: { message: DisplayMessage }) {
-  if (message.role === 'user') return <UserBubble text={message.text} />;
+export function MessageItem({
+  message,
+  actions,
+}: {
+  message: DisplayMessage;
+  actions: MessageActions;
+}) {
+  if (message.role === 'user') return <UserMessage message={message} actions={actions} />;
   return (
     <article className="msg msg-assistant" aria-label="応答">
       {message.reasoning ? <Reasoning text={message.reasoning} /> : null}
       {message.text !== '' ? <Markdown text={message.text} /> : null}
-      <EndMark message={message} />
+      <EndMark message={message} actions={actions} />
       {message.error ? <ErrorBox error={message.error} /> : null}
       <div className="msg-meta">
+        <BranchSwitcher message={message} actions={actions} />
         <span>{metaLine(message)}</span>
         {message.text !== '' ? <CopyButton text={message.text} /> : null}
+        {message.canRegenerate ? (
+          <button
+            type="button"
+            className="btn-ghost btn-small"
+            disabled={actions.busy}
+            onClick={() => actions.onRegenerate(message.id)}
+          >
+            再生成
+          </button>
+        ) : null}
       </div>
     </article>
   );
 }
 
+function UserMessage({ message, actions }: { message: DisplayMessage; actions: MessageActions }) {
+  const [editing, setEditing] = useState(false);
+  if (editing) {
+    return (
+      <EditBox
+        initial={message.text}
+        busy={actions.busy}
+        onCancel={() => setEditing(false)}
+        onSubmit={async (text) => {
+          if (await actions.onEdit(message.id, text)) setEditing(false);
+        }}
+      />
+    );
+  }
+  return (
+    <article className="msg msg-user" aria-label="あなたの発言">
+      <div className="bubble">{message.text}</div>
+      <div className="msg-user-tools">
+        <BranchSwitcher message={message} actions={actions} />
+        {message.canEdit ? (
+          <button
+            type="button"
+            className="btn-ghost btn-small user-edit"
+            disabled={actions.busy}
+            onClick={() => setEditing(true)}
+          >
+            編集
+          </button>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+/** 生成中の、今回送った発言（保存済みの表示とは別に出す）。 */
 export function UserBubble({ text }: { text: string }) {
   return (
     <article className="msg msg-user" aria-label="あなたの発言">
       <div className="bubble">{text}</div>
     </article>
+  );
+}
+
+/** 発言をその場で書き直す。Enter で送り直す・Shift+Enter で改行・Esc でやめる。 */
+function EditBox(props: {
+  initial: string;
+  busy: boolean;
+  onCancel: () => void;
+  onSubmit: (text: string) => Promise<void>;
+}) {
+  const [text, setText] = useState(props.initial);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const composing = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  const empty = text.trim() === '';
+  const submit = () => {
+    if (props.busy || empty) return;
+    void props.onSubmit(text);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      props.onCancel();
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  return (
+    <form
+      className="msg editbox"
+      aria-label="発言の編集"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <textarea
+        ref={ref}
+        rows={1}
+        value={text}
+        aria-label="書き直す発言"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={onKeyDown}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+      />
+      <div className="editbox-actions">
+        <span className="editbox-note">元の発言と、その後の会話は残ります</span>
+        <button type="button" className="btn btn-secondary" onClick={props.onCancel}>
+          キャンセル
+        </button>
+        <button type="submit" className="btn btn-primary" disabled={props.busy || empty}>
+          送信
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** 同じ位置に版が複数あるときの「‹ 2 / 3 ›」。 */
+function BranchSwitcher({
+  message,
+  actions,
+}: {
+  message: DisplayMessage;
+  actions: MessageActions;
+}) {
+  const b = message.branch;
+  if (!b) return null;
+  return (
+    <div className="branch" role="group" aria-label="版の切り替え">
+      <button
+        type="button"
+        className="btn-ghost btn-icon btn-small"
+        aria-label="前の版"
+        disabled={actions.busy || !b.prevId}
+        onClick={() => b.prevId && actions.onSelectBranch(b.prevId)}
+      >
+        ‹
+      </button>
+      <span className="branch-count">
+        {b.index} / {b.count}
+      </span>
+      <button
+        type="button"
+        className="btn-ghost btn-icon btn-small"
+        aria-label="次の版"
+        disabled={actions.busy || !b.nextId}
+        onClick={() => b.nextId && actions.onSelectBranch(b.nextId)}
+      >
+        ›
+      </button>
+    </div>
   );
 }
 
@@ -64,15 +241,30 @@ function Reasoning({ text, live = false }: { text: string; live?: boolean }) {
   );
 }
 
-function EndMark({ message }: { message: DisplayMessage }) {
-  if (message.interrupted) {
-    return <p className="endmark">アプリが途中で終了したため、ここで止まっています。</p>;
-  }
-  if (message.finishReason === 'aborted') return <p className="endmark">途中で停止しました。</p>;
-  if (message.finishReason === 'length') {
-    return <p className="endmark">長さの上限に達したため、ここで止まりました。</p>;
-  }
-  return null;
+function EndMark({ message, actions }: { message: DisplayMessage; actions: MessageActions }) {
+  const label = message.interrupted
+    ? 'アプリが途中で終了したため、ここで止まっています。'
+    : message.finishReason === 'aborted'
+      ? '途中で停止しました。'
+      : message.finishReason === 'length'
+        ? '長さの上限に達したため、ここで止まりました。'
+        : null;
+  if (label === null) return null;
+  return (
+    <div className="endmark-row">
+      <p className="endmark">{label}</p>
+      {message.canContinue ? (
+        <button
+          type="button"
+          className="btn btn-secondary btn-small"
+          disabled={actions.busy}
+          onClick={() => actions.onContinue(message.id)}
+        >
+          続ける
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 function ErrorBox({ error }: { error: NonNullable<DisplayMessage['error']> }) {

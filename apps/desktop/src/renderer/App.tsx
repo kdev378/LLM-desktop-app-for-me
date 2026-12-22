@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppInfo,
   ChatEvent,
@@ -98,7 +98,10 @@ export function App() {
           pending.current = { ...p, [ev.run.conversationId]: ev.run };
           setNotices((n) => ({ ...n, [ev.run.conversationId]: [] }));
           void refreshList();
-          schedule();
+          // 再生成・編集・「続ける」では、表示する保存済みの範囲が変わるので読み直す
+          if (selectedRef.current === ev.run.conversationId) {
+            void loadView(ev.run.conversationId).then(flush);
+          } else schedule();
           break;
         case 'phase':
         case 'text':
@@ -201,6 +204,59 @@ export function App() {
     [loadView],
   );
 
+  // ---- メッセージへの操作（編集・再生成・「続ける」・枝の切り替え） ----
+  const startFrom = useCallback(
+    async (
+      call: () => Promise<{ ok: true; value: unknown } | { ok: false; error: UiError }>,
+    ): Promise<boolean> => {
+      setSending(true);
+      setSendError(null);
+      const r = await call();
+      setSending(false);
+      if (!r.ok) {
+        setSendError(r.error);
+        return false;
+      }
+      return true;
+    },
+    [],
+  );
+
+  const actions = useMemo(() => {
+    const id = () => selectedRef.current;
+    return {
+      onEdit: (messageId: string, text: string) => {
+        const conversationId = id();
+        if (conversationId === null) return Promise.resolve(false);
+        return startFrom(() => akari.editMessage({ conversationId, messageId, text }));
+      },
+      onRegenerate: (messageId: string) => {
+        const conversationId = id();
+        if (conversationId !== null) {
+          void startFrom(() => akari.regenerate({ conversationId, messageId }));
+        }
+      },
+      onContinue: (messageId: string) => {
+        const conversationId = id();
+        if (conversationId !== null) {
+          void startFrom(() => akari.continueMessage({ conversationId, messageId }));
+        }
+      },
+      onSelectBranch: (messageId: string) => {
+        const conversationId = id();
+        if (conversationId === null) return;
+        void akari.selectBranch({ conversationId, messageId }).then((r) => {
+          if (selectedRef.current !== conversationId) return;
+          if (r.ok) {
+            loadSeq.current++; // 先に頼んだ読み込みの返事で戻さない
+            setView(r.value);
+            setSendError(null);
+          } else setSendError(r.error);
+        });
+      },
+    };
+  }, [startFrom]);
+
   const currentRun = selectedId !== null ? (runs[selectedId] ?? null) : null;
   const stop = useCallback(() => {
     if (currentRun) void akari.stop(currentRun.runId);
@@ -285,6 +341,7 @@ export function App() {
           sending={sending}
           onSend={send}
           onStop={stop}
+          actions={{ ...actions, busy: currentRun !== null || sending }}
         />
       </div>
     </div>

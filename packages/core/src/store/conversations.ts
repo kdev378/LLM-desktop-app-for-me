@@ -55,6 +55,8 @@ export type MessageMeta = {
   source?: 'akari';
   synthetic?: 'aborted' | 'dropped';
   interrupted?: 'process-exit';
+  /** 「続ける」で書き足した時刻。同じ ID の行を後から書き加えた印（07-data.md）。 */
+  revisedAt?: string;
 };
 
 export type StoredMessage = {
@@ -122,6 +124,8 @@ type InflightFile = {
   startedAt: string;
   text: string;
   reasoning: string;
+  /** 「続ける」の途中経過なら、書き足している先のメッセージ。text は書き足した後の全文。 */
+  revises?: string;
 };
 
 export type NewMessage = Omit<StoredMessage, 'id' | 'parentId' | 'meta'> & {
@@ -184,13 +188,26 @@ export class Conversation {
     return out.reverse();
   }
 
-  /** 今の末端の子として1件足す。ID を渡せばそれを使う（実行エンジンが振った ID）。 */
-  async append(input: NewMessage, opts: { id?: string } = {}): Promise<StoredMessage> {
+  /**
+   * 1件足し、それを今の末端にする。既定は今の末端の子。parentId を渡すと、その子として
+   * 枝を生やす（編集・再生成。04-chat.md「枝」）。ID を渡せばそれを使う（実行エンジンが振った ID）。
+   */
+  async append(
+    input: NewMessage,
+    opts: { id?: string; parentId?: string | null } = {},
+  ): Promise<StoredMessage> {
     this.assertWritable();
+    const parentId = opts.parentId === undefined ? this.header.activeLeafId : opts.parentId;
+    if (parentId !== null && !this.messages.has(parentId)) {
+      throw new AkariError(
+        'conversation.noMessage',
+        `メッセージ ${parentId} がこの会話にありません。`,
+      );
+    }
     const message: StoredMessage = {
       ...input,
       id: opts.id ?? ulid(),
-      parentId: this.header.activeLeafId,
+      parentId,
       meta: { ...input.meta, createdAt: new Date().toISOString() },
     };
     await appendLine(this.store.messagesPath(this.id), JSON.stringify(message));
@@ -200,6 +217,74 @@ export class Conversation {
     if (this.header.titleSource === 'auto' && this.header.title === '' && message.role === 'user') {
       this.header.title = makeTitle(textOf(message.content));
     }
+    await this.saveHeader();
+    return message;
+  }
+
+  /** ある位置の子（同じ親を持つ兄弟）。作られた順。parentId が null なら先頭の発言たち。 */
+  children(parentId: string | null): StoredMessage[] {
+    return [...this.messages.values()]
+      .filter((m) => m.parentId === parentId)
+      .sort((a, b) =>
+        a.meta.createdAt === b.meta.createdAt
+          ? a.id.localeCompare(b.id)
+          : a.meta.createdAt.localeCompare(b.meta.createdAt),
+      );
+  }
+
+  /** その枝の末端。各段で、いちばん新しく作られた子を辿る。 */
+  latestLeaf(messageId: string): string {
+    const seen = new Set<string>();
+    let cur = messageId;
+    for (;;) {
+      seen.add(cur);
+      const next = this.children(cur).at(-1);
+      if (!next || seen.has(next.id)) return cur;
+      cur = next.id;
+    }
+  }
+
+  /** 表示する枝を変える（今の末端を移す）。メッセージは変えない。 */
+  async setActiveLeaf(leafId: string | null): Promise<void> {
+    this.assertWritable();
+    if (leafId !== null && !this.messages.has(leafId)) {
+      throw new AkariError(
+        'conversation.noMessage',
+        `メッセージ ${leafId} がこの会話にありません。`,
+      );
+    }
+    this.header.activeLeafId = leafId;
+    await this.saveHeader();
+  }
+
+  /**
+   * 既存のメッセージを書き直した版を、同じ ID の行として書き加える（「続ける」）。
+   * 元の行は消さない。読むときは後の行を使う（07-data.md）。枝と今の末端は変えない。
+   */
+  async revise(
+    messageId: string,
+    patch: Pick<StoredMessage, 'content'> & {
+      reasoning?: string;
+      meta: Omit<MessageMeta, 'createdAt' | 'revisedAt'>;
+    },
+  ): Promise<StoredMessage> {
+    this.assertWritable();
+    const old = this.messages.get(messageId);
+    if (!old) {
+      throw new AkariError(
+        'conversation.noMessage',
+        `メッセージ ${messageId} がこの会話にありません。`,
+      );
+    }
+    const { reasoning: _oldReasoning, ...rest } = old;
+    const message: StoredMessage = {
+      ...rest,
+      content: patch.content,
+      ...(patch.reasoning ? { reasoning: patch.reasoning } : {}),
+      meta: { ...patch.meta, createdAt: old.meta.createdAt, revisedAt: new Date().toISOString() },
+    };
+    await appendLine(this.store.messagesPath(this.id), JSON.stringify(message));
+    this.messages.set(message.id, message);
     await this.saveHeader();
     return message;
   }
@@ -258,7 +343,9 @@ export class Conversation {
 
   /** 生成中の途中経過。落ちたときに、ここまでの応答を残すため（07-data.md）。 */
   async setInflight(
-    partial: (InflightPartial & { runId: string; model?: string; endpointId?: string }) | null,
+    partial:
+      | (InflightPartial & { runId: string; model?: string; endpointId?: string; revises?: string })
+      | null,
   ): Promise<void> {
     if (this.readOnly) return;
     const file = this.store.inflightPath(this.id);
@@ -278,14 +365,84 @@ export class Conversation {
   }
 
   /** 実行エンジンに渡す記録係。 */
-  recorder(opts: { model: string; endpointId: string }): ConversationRecorder {
+  /**
+   * parentId を渡すと、最初に記録するメッセージをその子にする（編集・再生成で枝を生やす）。
+   * 2件目からは、いつもどおり今の末端の子になる。
+   */
+  recorder(opts: {
+    model: string;
+    endpointId: string;
+    parentId?: string | null;
+  }): ConversationRecorder {
+    const { parentId, ...run } = opts;
+    let branchFrom = parentId;
+    return {
+      runStarted: (runId) => this.runStarted({ runId, ...run }),
+      runEnded: (runId, reason) => this.runEnded(runId, reason),
+      inflight: (runId, partial) =>
+        this.setInflight(partial === null ? null : { ...partial, runId, ...run }),
+      record: async (runId, m) => {
+        const at = branchFrom;
+        branchFrom = undefined;
+        await this.append(fromRecorded(m, runId, run), {
+          id: m.id,
+          ...(at !== undefined ? { parentId: at } : {}),
+        });
+      },
+      compacted: (c) => this.addCompaction(c),
+    };
+  }
+
+  /**
+   * 止まった応答の続きを書く実行の記録係（「続ける」。04-chat.md「停止」）。
+   * 新しいメッセージは作らず、元のメッセージに書き足した版を同じ ID で書き加える。
+   * 途中経過も書き足した後の全文で残すので、途中で落ちても同じ吹き出しに残る。
+   */
+  continuationRecorder(
+    baseId: string,
+    opts: { model: string; endpointId: string },
+  ): ConversationRecorder {
+    const base = this.messages.get(baseId);
+    if (!base || base.role !== 'assistant') {
+      throw new AkariError('conversation.noMessage', `続きを書く応答 ${baseId} がありません。`);
+    }
+    const baseText = textOf(base.content);
+    const baseReasoning = base.reasoning ?? '';
+    const baseDuration = base.meta.durationMs ?? 0;
     return {
       runStarted: (runId) => this.runStarted({ runId, ...opts }),
       runEnded: (runId, reason) => this.runEnded(runId, reason),
       inflight: (runId, partial) =>
-        this.setInflight(partial === null ? null : { ...partial, runId, ...opts }),
+        this.setInflight(
+          partial === null
+            ? null
+            : {
+                ...partial,
+                text: baseText + partial.text,
+                reasoning: joinReasoning(baseReasoning, partial.reasoning),
+                runId,
+                ...opts,
+                revises: baseId,
+              },
+        ),
       record: async (runId, m) => {
-        await this.append(fromRecorded(m, runId, opts), { id: m.id });
+        // 続きの実行が記録するのは応答だけ（利用者の発言は足さない）
+        if (m.role !== 'assistant') return;
+        const reasoning = joinReasoning(baseReasoning, m.reasoning ?? '');
+        await this.revise(baseId, {
+          content: [{ type: 'text', text: baseText + m.text }],
+          ...(reasoning ? { reasoning } : {}),
+          meta: {
+            runId,
+            ...(base.meta.step !== undefined ? { step: base.meta.step } : {}),
+            model: opts.model,
+            endpointId: opts.endpointId,
+            ...(m.usage ? { usage: m.usage } : {}),
+            ...(m.finishReason ? { finishReason: m.finishReason } : {}),
+            ...(m.error ? { error: m.error } : {}),
+            durationMs: baseDuration + (m.durationMs ?? 0),
+          },
+        });
       },
       compacted: (c) => this.addCompaction(c),
     };
@@ -443,6 +600,27 @@ export class ConversationStore {
         problems.push({
           conversationId: conv.id,
           message: `この会話は別のプロセス（PID ${f.pid}）で実行中です。`,
+        });
+      } else if (f.revises && conv.get(f.revises)) {
+        // 「続ける」の途中で落ちた。書き足した分までを、同じ吹き出しに残す
+        const base = conv.get(f.revises)!;
+        await conv.revise(f.revises, {
+          content: [{ type: 'text', text: f.text ?? '' }],
+          ...(f.reasoning ? { reasoning: f.reasoning } : {}),
+          meta: {
+            runId: f.runId,
+            ...(base.meta.step !== undefined ? { step: base.meta.step } : {}),
+            ...(f.model ? { model: f.model } : {}),
+            ...(f.endpointId ? { endpointId: f.endpointId } : {}),
+            ...(base.meta.durationMs !== undefined ? { durationMs: base.meta.durationMs } : {}),
+            finishReason: 'aborted',
+            interrupted: 'process-exit',
+          },
+        });
+        await fs.rm(this.inflightPath(conv.id), { force: true });
+        problems.push({
+          conversationId: conv.id,
+          message: 'プロセスが途中で終わった「続ける」を、そこまで書き足した応答として残しました。',
         });
       } else {
         await conv.append({
@@ -658,12 +836,11 @@ async function readMessages(
       });
       return;
     }
-    if (byId.has(value.id)) {
+    if (byId.has(value.id) && !value.meta.revisedAt) {
       problems.push({
         conversationId,
         message: `${i + 1}行目のメッセージ ${value.id} は前にもあります。後の行を使います。`,
       });
-      byId.delete(value.id);
     }
     byId.set(value.id, value);
   });
@@ -736,4 +913,8 @@ function isAlive(pid: number): boolean {
     // 権限が無いだけなら生きている
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+function joinReasoning(a: string, b: string): string {
+  return a && b ? `${a}\n\n${b}` : a || b;
 }

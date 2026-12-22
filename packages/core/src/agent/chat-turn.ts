@@ -32,6 +32,11 @@ export type ChatParams = {
 export type ChatRecord = {
   recorder: ConversationRecorder;
   save: (task: () => Promise<unknown>) => Promise<void>;
+  /**
+   * 末尾の発言を利用者の発言として記録するか（既定は記録する）。
+   * 再生成と「続ける」では、送る内容の末尾はすでに保存済みのものなので記録しない。
+   */
+  recordUser?: boolean;
 };
 
 export type ChatTurnEvent =
@@ -91,9 +96,11 @@ export async function* chatTurn(
   };
   if (record) {
     await record.save(() => record.recorder.runStarted(turnId));
-    await record.save(() =>
-      record.recorder.record(turnId, { id: ulid(), role: 'user', text: userText }),
-    );
+    if (record.recordUser !== false) {
+      await record.save(() =>
+        record.recorder.record(turnId, { id: ulid(), role: 'user', text: userText }),
+      );
+    }
   }
 
   for await (const ev of provider.chat(

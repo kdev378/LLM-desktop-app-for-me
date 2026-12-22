@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { ConversationView, RunState, UiError } from '../shared/api';
 import { Composer } from './Composer';
-import { LiveMessage, MessageItem, UserBubble } from './Message';
+import { LiveMessage, MessageItem, UserBubble, type MessageActions } from './Message';
 
 type Props = {
   conversationId: string | null;
@@ -14,6 +14,7 @@ type Props = {
   sending: boolean;
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
+  actions: MessageActions;
 };
 
 /** 会話の本文と入力欄。 */
@@ -54,11 +55,11 @@ export function ChatView(props: Props) {
             <Banner key={p} kind="warn" error={{ message: p }} />
           ))}
           {messages.map((m) => (
-            <MessageItem key={m.id} message={m} />
+            <MessageItem key={m.id} message={m} actions={props.actions} />
           ))}
           {run ? (
             <>
-              <UserBubble text={run.userText} />
+              {run.userText !== '' ? <UserBubble text={run.userText} /> : null}
               <LiveMessage run={run} />
             </>
           ) : null}

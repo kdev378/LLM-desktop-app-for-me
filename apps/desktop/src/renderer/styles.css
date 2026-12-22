@@ -172,6 +172,26 @@ textarea {
   font-weight: 600;
 }
 
+.btn-secondary {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.btn.btn-small {
+  padding: 3px 12px;
+}
+
+.branch .btn-icon {
+  width: 24px;
+  height: 24px;
+  font-size: 1rem;
+}
+
 .btn-block {
   width: 100%;
 }
@@ -465,6 +485,89 @@ textarea {
   background: var(--bubble);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.msg-user {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+/* 発言の下の「編集」と版の切り替え。マウスを乗せたとき・キーで選んだときに出す */
+.msg-user-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  color: var(--text-sub);
+  font-size: 0.857rem;
+}
+
+.msg-user .user-edit {
+  opacity: 0;
+}
+
+.msg-user:hover .user-edit,
+.msg-user:focus-within .user-edit {
+  opacity: 1;
+}
+
+.branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-sub);
+}
+
+.branch-count {
+  min-width: 3.2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.endmark-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.editbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-left: 15%;
+  padding: var(--space-3);
+  border: 1px solid var(--accent);
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.editbox textarea {
+  width: 100%;
+  min-height: 36px;
+  max-height: 40vh;
+  padding: 6px var(--space-2);
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+}
+
+.editbox-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.editbox-note {
+  margin-right: auto;
+  color: var(--text-sub);
+  font-size: 0.857rem;
 }
 
 .msg-meta {

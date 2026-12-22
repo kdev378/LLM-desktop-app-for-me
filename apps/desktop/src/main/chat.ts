@@ -12,6 +12,7 @@ import {
   ulid,
   type ChatMessage,
   type Conversation,
+  type ConversationRecorder,
   type Logger,
   type ResolvedEndpoint,
   type StoredMessage,
@@ -22,6 +23,8 @@ import type {
   ConversationSummary,
   ConversationView,
   DisplayMessage,
+  EditRequest,
+  MessageRequest,
   RunState,
   SendRequest,
   SendResult,
@@ -51,7 +54,36 @@ type ActiveRun = {
   state: RunState;
   controller: AbortController;
   done: Promise<void>;
+  /** 生成中に、保存済みのメッセージをどこまで表示するか（その先は生成中の表示で見せる）。 */
+  viewLeaf: string | null;
 };
+
+/** 生成を始めるのに要るもの。送信・編集・再生成・「続ける」で共通。 */
+type Prepared = {
+  conv: Conversation;
+  endpoint: ResolvedEndpoint;
+  provider: ReturnType<typeof createProvider>;
+  model: string;
+  generation: { temperature: number; maxTokens: number | null; reasoning: string };
+};
+
+type RunPlan = {
+  /** 画面に出す、今回の利用者の発言。再生成と「続ける」では空。 */
+  userText: string;
+  /** 生成中の表示の書き出し（「続ける」では、止まった応答の本文）。 */
+  initialText: string;
+  messages: ChatMessage[];
+  recorder: ConversationRecorder;
+  recordUser: boolean;
+  viewLeaf: string | null;
+  /** 待っている間に止められたときに、送った文を残す（入力を失わせない）。 */
+  keepUserOnCancel: (() => Promise<unknown>) | null;
+  /** 「続ける」の元の本文。サーバが続きではなく最初から書き直したかを見分けるため。 */
+  continuesFrom?: string;
+};
+
+/** 「続ける」を出す止まり方（停止・アプリの終了・長さの上限）。 */
+const CONTINUABLE = new Set(['aborted', 'length']);
 
 export type ChatServiceOptions = {
   root: string;
@@ -135,73 +167,105 @@ export class ChatService {
   }
 
   async send(req: SendRequest): Promise<SendResult> {
-    const text = req.text;
-    if (text.trim() === '') throw new UserFacingError({ message: '送る内容が空です。' });
-    if (text.length > MAX_TEXT_LENGTH) {
-      throw new UserFacingError({ message: '長すぎて送れません（100万文字まで）。' });
-    }
-    if (req.conversationId !== null && this.runs.has(req.conversationId)) {
-      throw new UserFacingError({
-        message: 'この会話は生成中です。終わるか、停止してから送ってください。',
-      });
-    }
+    const text = checkText(req.text);
+    if (req.conversationId !== null) this.assertIdle(req.conversationId);
+    // 新しい会話は、送る準備ができてから作る（失敗して空の会話が残らないように）
+    const p = await this.prepare(req.conversationId);
+    const { conv } = p;
+    const leaf = conv.header.activeLeafId;
+    return this.startRun(p, {
+      userText: text,
+      initialText: '',
+      messages: [...this.history(conv, leaf), { role: 'user', content: text }],
+      recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id }),
+      recordUser: true,
+      viewLeaf: leaf,
+      keepUserOnCancel: () => conv.append({ role: 'user', content: [{ type: 'text', text }] }),
+    });
+  }
 
-    // 設定は毎回読み直す（CLI で接続先を変えた直後でも、それが使われるように）
-    const { config } = await loadConfig(this.root);
-    if (config.endpoints.length === 0) throw new UserFacingError(noEndpointError());
-    let endpoint: ResolvedEndpoint;
+  /** 自分の発言を書き直して送り直す。元の発言と、それに続く会話は消さない（兄弟の枝になる）。 */
+  async edit(req: EditRequest): Promise<SendResult> {
+    const text = checkText(req.text);
+    this.assertIdle(req.conversationId);
+    const p = await this.prepare(req.conversationId);
+    const { conv } = p;
+    const target = this.message(conv, req.messageId);
+    if (target.role !== 'user') {
+      throw new UserFacingError({ message: '編集できるのは自分の発言だけです。' });
+    }
+    const parent = target.parentId;
+    return this.startRun(p, {
+      userText: text,
+      initialText: '',
+      messages: [...this.history(conv, parent), { role: 'user', content: text }],
+      recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: parent }),
+      recordUser: true,
+      viewLeaf: parent,
+      keepUserOnCancel: () =>
+        conv.append({ role: 'user', content: [{ type: 'text', text }] }, { parentId: parent }),
+    });
+  }
+
+  /** 同じ発言への応答をもう一度作る。前の応答は消さない（兄弟の枝になる）。 */
+  async regenerate(req: MessageRequest): Promise<SendResult> {
+    this.assertIdle(req.conversationId);
+    const p = await this.prepare(req.conversationId);
+    const { conv } = p;
+    const target = this.message(conv, req.messageId);
+    const question = target.parentId ? conv.get(target.parentId) : undefined;
+    if (target.role !== 'assistant' || question?.role !== 'user') {
+      throw new UserFacingError({ message: 'この応答は再生成できません。' });
+    }
+    return this.startRun(p, {
+      userText: '',
+      initialText: '',
+      messages: this.history(conv, question.id),
+      recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: question.id }),
+      recordUser: false,
+      viewLeaf: question.id,
+      keepUserOnCancel: null,
+    });
+  }
+
+  /** 止まった応答の続きを、同じ応答に書き足す（04-chat.md「停止」）。 */
+  async continue(req: MessageRequest): Promise<SendResult> {
+    this.assertIdle(req.conversationId);
+    const p = await this.prepare(req.conversationId);
+    const { conv } = p;
+    const target = this.message(conv, req.messageId);
+    if (!canContinue(conv, target)) {
+      throw new UserFacingError({ message: 'この応答には続きを書けません。' });
+    }
+    const baseText = textOf(target.content);
+    return this.startRun(p, {
+      userText: '',
+      initialText: baseText,
+      // 途中までの応答を末尾にそのまま渡し、続きを書かせる
+      messages: this.history(conv, target.id),
+      recorder: conv.continuationRecorder(target.id, {
+        model: p.model,
+        endpointId: p.endpoint.id,
+      }),
+      recordUser: false,
+      viewLeaf: target.parentId,
+      keepUserOnCancel: null,
+      continuesFrom: baseText,
+    });
+  }
+
+  /** 表示する枝を切り替える。指定した版から、その枝のいちばん新しい末端までを表示する。 */
+  async selectBranch(req: MessageRequest): Promise<ConversationView> {
+    this.assertIdle(req.conversationId);
+    const conv = await this.conversation(req.conversationId);
+    this.assertWritable(conv);
+    this.message(conv, req.messageId);
     try {
-      endpoint = await resolveEndpoint(config, null, this.root);
+      await conv.setActiveLeaf(conv.latestLeaf(req.messageId));
     } catch (err) {
       throw new UserFacingError(toUiError(err));
     }
-    const provider = createProvider(endpoint, { logger: this.logger });
-    const model = await this.pickModel(endpoint, () => provider.listModels());
-
-    // 新しい会話は、送る準備ができてから作る（失敗して空の会話が残らないように）
-    const conv =
-      req.conversationId === null
-        ? await this.store.create({
-            kind: 'chat',
-            workspace: null,
-            settings: { endpointId: endpoint.id, model },
-          })
-        : await this.conversation(req.conversationId);
-    if (conv.header.kind !== 'chat') {
-      throw new UserFacingError({ message: 'エージェントの会話には、ここから送れません。' });
-    }
-    if (conv.readOnly) {
-      throw new UserFacingError({
-        message: 'この会話は新しい版の Akari で保存されているため、書き込めません。',
-        hint: 'Akari を更新してください。',
-      });
-    }
-    if (this.runs.has(conv.id)) {
-      throw new UserFacingError({ message: 'この会話は生成中です。' });
-    }
-    this.openConversations.set(conv.id, conv);
-
-    const messages: ChatMessage[] = [];
-    const system = conv.header.settings.systemPrompt;
-    if (system) messages.push({ role: 'system', content: system });
-    messages.push(...toApiMessages(conv.thread(), { dropFailedTurns: true }));
-    messages.push({ role: 'user', content: text });
-
-    const state: RunState = {
-      runId: ulid(),
-      conversationId: conv.id,
-      phase: 'queued',
-      startedAt: Date.now(),
-      userText: text,
-      text: '',
-      reasoning: '',
-    };
-    const controller = new AbortController();
-    const run: ActiveRun = { state, controller, done: Promise.resolve() };
-    this.runs.set(conv.id, run);
-    this.emit({ type: 'started', run: { ...state } });
-    run.done = this.execute(run, conv, endpoint, provider, model, messages, config.generation);
-    return { conversationId: conv.id, runId: state.runId };
+    return this.view(conv);
   }
 
   stop(runId: string): void {
@@ -224,16 +288,101 @@ export class ChatService {
     return this.runs.size;
   }
 
-  private async execute(
-    run: ActiveRun,
-    conv: Conversation,
-    endpoint: ResolvedEndpoint,
-    provider: ReturnType<typeof createProvider>,
-    model: string,
-    messages: ChatMessage[],
-    generation: { temperature: number; maxTokens: number | null; reasoning: string },
-  ): Promise<void> {
+  private assertIdle(conversationId: string): void {
+    if (this.runs.has(conversationId)) {
+      throw new UserFacingError({
+        message: 'この会話は生成中です。終わるか、停止してから操作してください。',
+      });
+    }
+  }
+
+  private assertWritable(conv: Conversation): void {
+    if (conv.header.kind !== 'chat') {
+      throw new UserFacingError({ message: 'エージェントの会話には、ここから書き込めません。' });
+    }
+    if (conv.readOnly) {
+      throw new UserFacingError({
+        message: 'この会話は新しい版の Akari で保存されているため、書き込めません。',
+        hint: 'Akari を更新してください。',
+      });
+    }
+  }
+
+  private message(conv: Conversation, id: unknown): StoredMessage {
+    const m = typeof id === 'string' ? conv.get(id) : undefined;
+    if (!m) throw new UserFacingError({ message: '指定のメッセージがこの会話にありません。' });
+    return m;
+  }
+
+  /** 接続先とモデルを決め、会話を用意する。 */
+  private async prepare(conversationId: string | null): Promise<Prepared> {
+    // 設定は毎回読み直す（CLI で接続先を変えた直後でも、それが使われるように）
+    const { config } = await loadConfig(this.root);
+    if (config.endpoints.length === 0) throw new UserFacingError(noEndpointError());
+    let endpoint: ResolvedEndpoint;
+    try {
+      endpoint = await resolveEndpoint(config, null, this.root);
+    } catch (err) {
+      throw new UserFacingError(toUiError(err));
+    }
+    const provider = createProvider(endpoint, { logger: this.logger });
+    const model = await this.pickModel(endpoint, () => provider.listModels());
+    const conv =
+      conversationId === null
+        ? await this.store.create({
+            kind: 'chat',
+            workspace: null,
+            settings: { endpointId: endpoint.id, model },
+          })
+        : await this.conversation(conversationId);
+    this.assertWritable(conv);
+    if (this.runs.has(conv.id)) {
+      throw new UserFacingError({ message: 'この会話は生成中です。' });
+    }
+    return { conv, endpoint, provider, model, generation: config.generation };
+  }
+
+  /** システムプロンプトと、leaf までの道筋を API の形で。 */
+  private history(conv: Conversation, leaf: string | null): ChatMessage[] {
+    const messages: ChatMessage[] = [];
+    const system = conv.header.settings.systemPrompt;
+    if (system) messages.push({ role: 'system', content: system });
+    if (leaf !== null)
+      messages.push(...toApiMessages(conv.thread(leaf), { dropFailedTurns: true }));
+    return messages;
+  }
+
+  private startRun(p: Prepared, plan: RunPlan): SendResult {
+    const { conv } = p;
+    this.openConversations.set(conv.id, conv);
+    const state: RunState = {
+      runId: ulid(),
+      conversationId: conv.id,
+      phase: 'queued',
+      startedAt: Date.now(),
+      userText: plan.userText,
+      text: plan.initialText,
+      reasoning: '',
+    };
+    const controller = new AbortController();
+    const run: ActiveRun = {
+      state,
+      controller,
+      done: Promise.resolve(),
+      viewLeaf: plan.viewLeaf,
+    };
+    this.runs.set(conv.id, run);
+    this.emit({ type: 'started', run: { ...state } });
+    run.done = this.execute(run, p, plan);
+    return { conversationId: conv.id, runId: state.runId };
+  }
+
+  private async execute(run: ActiveRun, p: Prepared, plan: RunPlan): Promise<void> {
+    const { conv, endpoint, provider, model, generation } = p;
+    const { messages } = plan;
     const { state, controller } = run;
+    let added = '';
+    let prefillChecked = plan.continuesFrom === undefined;
     const ids = { runId: state.runId, conversationId: state.conversationId };
     let reason: 'done' | 'aborted' | 'error' = 'error';
     let reachable = true;
@@ -257,9 +406,8 @@ export class ChatService {
     try {
       if (!acquired) {
         // 待っている間に止められた。送った文は消さずに残す（入力を失わせない）
-        await save(() =>
-          conv.append({ role: 'user', content: [{ type: 'text', text: state.userText }] }),
-        );
+        const keep = plan.keepUserOnCancel;
+        if (keep) await save(keep);
         reason = 'aborted';
         return;
       }
@@ -279,13 +427,23 @@ export class ChatService {
           ...(reasoningLevel ? { reasoning: reasoningLevel } : {}),
         },
         controller.signal,
-        { recorder: conv.recorder({ model, endpointId: endpoint.id }), save },
+        { recorder: plan.recorder, save, recordUser: plan.recordUser },
       )) {
         switch (ev.type) {
           case 'text':
             if (state.phase !== 'streaming') this.setPhase(run, 'streaming');
             state.text += ev.text;
             this.emit({ type: 'text', ...ids, text: ev.text });
+            if (!prefillChecked) {
+              added += ev.text;
+              if (added.trim().length >= PREFILL_PROBE) {
+                prefillChecked = true;
+                if (looksRestarted(plan.continuesFrom ?? '', added)) {
+                  this.logger.warn('desktop.continue.restarted', ids);
+                  this.emit({ type: 'notice', ...ids, message: RESTARTED_NOTICE });
+                }
+              }
+            }
             break;
           case 'reasoning':
             if (state.phase !== 'streaming') this.setPhase(run, 'streaming');
@@ -383,17 +541,39 @@ export class ChatService {
 
   private view(conv: Conversation): ConversationView {
     const run = this.runs.get(conv.id);
-    let thread = conv.thread().filter((m) => m.role === 'user' || m.role === 'assistant');
-    // 生成中は、今回送った文を RunState.userText として別に渡す。保存済みの同じ文は二重に出さない
-    const last = thread.at(-1);
-    if (run && last?.role === 'user' && Date.parse(last.meta.createdAt) >= run.state.startedAt) {
-      thread = thread.slice(0, -1);
-    }
+    // 生成中は、生成を始めた位置までを保存済みとして出し、その先（今回の発言と応答）は
+    // RunState から出す。同じ文を二重に出さないため
+    const leaf = run ? run.viewLeaf : conv.header.activeLeafId;
+    const thread = leaf === null ? [] : conv.thread(leaf);
+    const writable = !conv.readOnly && conv.header.kind === 'chat';
+    const messages = thread
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => {
+        const d = toDisplay(m);
+        const siblings = conv.children(m.parentId);
+        if (siblings.length > 1) {
+          const i = siblings.findIndex((x) => x.id === m.id);
+          d.branch = {
+            index: i + 1,
+            count: siblings.length,
+            ...(i > 0 ? { prevId: siblings[i - 1]!.id } : {}),
+            ...(i < siblings.length - 1 ? { nextId: siblings[i + 1]!.id } : {}),
+          };
+        }
+        if (writable) {
+          if (m.role === 'user') d.canEdit = true;
+          if (m.role === 'assistant' && m.parentId && conv.get(m.parentId)?.role === 'user') {
+            d.canRegenerate = true;
+          }
+          if (!run && canContinue(conv, m)) d.canContinue = true;
+        }
+        return d;
+      });
     return {
       id: conv.id,
       title: conv.header.title,
       readOnly: conv.readOnly,
-      messages: thread.map(toDisplay),
+      messages,
       problems: conv.problems.map((p) => p.message),
       run: run ? { ...run.state } : null,
     };
@@ -449,6 +629,43 @@ function toDisplay(m: StoredMessage): DisplayMessage {
         }
       : {}),
   };
+}
+
+function checkText(text: unknown): string {
+  if (typeof text !== 'string' || text.trim() === '') {
+    throw new UserFacingError({ message: '送る内容が空です。' });
+  }
+  if (text.length > MAX_TEXT_LENGTH) {
+    throw new UserFacingError({ message: '長すぎて送れません（100万文字まで）。' });
+  }
+  return text;
+}
+
+/** 止まった応答で、今の枝の末端にあり、本文があるものだけ続きを書ける。 */
+function canContinue(conv: Conversation, m: StoredMessage): boolean {
+  return (
+    m.role === 'assistant' &&
+    conv.header.activeLeafId === m.id &&
+    !m.meta.error &&
+    CONTINUABLE.has(m.meta.finishReason ?? '') &&
+    textOf(m.content).trim() !== ''
+  );
+}
+
+/** 続きの出だしを何文字見て、書き直しかを判断するか。 */
+const PREFILL_PROBE = 12;
+const RESTARTED_NOTICE =
+  'この接続先は「続きから書く」に対応していないようです。応答が最初から書き直されている可能性があります。' +
+  '必要なら停止して「再生成」を使ってください。';
+
+/**
+ * サーバが続きではなく最初から書き直したか。続きの出だしが、元の本文の出だしと同じなら書き直し。
+ * 偶然の一致を避けるため、空白を除いて一定の長さ以上で比べる。
+ */
+export function looksRestarted(base: string, added: string): boolean {
+  const norm = (t: string) => t.replace(/\s+/g, '');
+  const head = norm(added).slice(0, PREFILL_PROBE);
+  return head.length >= PREFILL_PROBE && norm(base).startsWith(head);
 }
 
 function noEndpointError(): UiError {

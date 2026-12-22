@@ -21,11 +21,26 @@ export const APP_DIR = path.resolve(here, '../..');
 const require = createRequire(import.meta.url);
 const ELECTRON = require('electron') as unknown as string;
 
-export type FakeServer = { url: string; requests: number; close: () => Promise<void> };
+export type FakeServer = {
+  url: string;
+  requests: number;
+  /** 最後に受け取った messages の role の並び。 */
+  lastRoles: string[];
+  close: () => Promise<void>;
+};
 
 type Plan = { chunks: string[]; delayMs: number; reasoning?: string[] };
 
-function planFor(userText: string): Plan {
+function planFor(userText: string, n: number, continuing: boolean): Plan {
+  // 「続ける」: 途中までの応答が末尾に来る
+  if (continuing) {
+    if (userText.includes('RESTART')) {
+      // 続きに対応していないサーバのふり（最初から書き直す）
+      return { chunks: ['段落1の文。', '段落2の文。', '段落3の文。'], delayMs: 10 };
+    }
+    return { chunks: ['（続き）', '最後の段落です。'], delayMs: 10 };
+  }
+  if (userText.includes('COUNT')) return { chunks: [`答え${n}`], delayMs: 5 };
   if (userText.includes('SLOW')) {
     return {
       chunks: Array.from({ length: 400 }, (_, i) => `段落${i + 1}の文。`),
@@ -53,7 +68,7 @@ function planFor(userText: string): Plan {
 }
 
 export async function startFakeServer(): Promise<FakeServer> {
-  const state = { requests: 0 };
+  const state = { requests: 0, lastRoles: [] as string[] };
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -67,7 +82,12 @@ export async function startFakeServer(): Promise<FakeServer> {
       req.on('end', async () => {
         const parsed = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
         const last = [...parsed.messages].reverse().find((m) => m.role === 'user');
-        const plan = planFor(last?.content ?? '');
+        state.lastRoles = parsed.messages.map((m) => m.role);
+        const plan = planFor(
+          last?.content ?? '',
+          state.requests,
+          parsed.messages.at(-1)?.role === 'assistant',
+        );
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         let closed = false;
         res.on('close', () => (closed = true));
@@ -100,6 +120,9 @@ export async function startFakeServer(): Promise<FakeServer> {
     url: `http://127.0.0.1:${port}/v1`,
     get requests() {
       return state.requests;
+    },
+    get lastRoles() {
+      return state.lastRoles;
     },
     close: () =>
       new Promise((resolve) => {

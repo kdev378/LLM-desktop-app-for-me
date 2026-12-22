@@ -14,6 +14,10 @@ const CH: typeof ChannelList = {
   openConversation: 'akari:conversations:open',
   send: 'akari:chat:send',
   stop: 'akari:chat:stop',
+  edit: 'akari:chat:edit',
+  regenerate: 'akari:chat:regenerate',
+  continueMessage: 'akari:chat:continue',
+  selectBranch: 'akari:conversations:select-branch',
   openExternal: 'akari:open-external',
   copyText: 'akari:copy-text',
   chatEvent: 'akari:chat-event',
@@ -28,6 +32,28 @@ const api: AkariApi = {
   send: (req) =>
     ipcRenderer.invoke(CH.send, { conversationId: req.conversationId, text: req.text }),
   stop: (runId) => ipcRenderer.invoke(CH.stop, runId),
+  // 渡す項目を決めて写す（画面から余計なものを渡さない）
+  editMessage: (req) =>
+    ipcRenderer.invoke(CH.edit, {
+      conversationId: req.conversationId,
+      messageId: req.messageId,
+      text: req.text,
+    }),
+  regenerate: (req) =>
+    ipcRenderer.invoke(CH.regenerate, {
+      conversationId: req.conversationId,
+      messageId: req.messageId,
+    }),
+  continueMessage: (req) =>
+    ipcRenderer.invoke(CH.continueMessage, {
+      conversationId: req.conversationId,
+      messageId: req.messageId,
+    }),
+  selectBranch: (req) =>
+    ipcRenderer.invoke(CH.selectBranch, {
+      conversationId: req.conversationId,
+      messageId: req.messageId,
+    }),
   openExternal: (url) => ipcRenderer.invoke(CH.openExternal, url),
   copyText: (text) => ipcRenderer.invoke(CH.copyText, text),
   onChatEvent: (listener) => {
