@@ -271,6 +271,14 @@ function registerIpc(
   handle(CHANNELS.regenerate, (_e, raw) => chat.regenerate(asMessageRequest(raw)));
   handle(CHANNELS.continueMessage, (_e, raw) => chat.continue(asMessageRequest(raw)));
   handle(CHANNELS.selectBranch, (_e, raw) => chat.selectBranch(asMessageRequest(raw)));
+  handle(CHANNELS.searchConversations, (_e, q) => chat.search(asString(q, 1000)));
+  handle(CHANNELS.trashConversation, async (_e, id) => {
+    await chat.trash(asString(id, 64));
+    return null;
+  });
+  handle(CHANNELS.listTrash, () => chat.listTrash());
+  handle(CHANNELS.restoreConversation, (_e, id) => chat.restore(asString(id, 64)));
+  handle(CHANNELS.emptyTrash, (_e, confirm) => chat.emptyTrash(asString(confirm, 16)));
   handle(CHANNELS.stop, (_e, runId) => {
     chat.stop(asString(runId, 64));
     return null;

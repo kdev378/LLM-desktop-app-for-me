@@ -128,6 +128,49 @@ type InflightFile = {
   revises?: string;
 };
 
+/** 検索で当たった会話。snippet は本文で当たった箇所の前後（タイトルだけで当たったなら null）。 */
+export type ConversationSearchHit = {
+  header: ConversationHeader;
+  snippet: string | null;
+  messageId: string | null;
+};
+
+/** ゴミ箱の中の会話。見出しが読めなければ kind は null。 */
+export type TrashedConversation = {
+  id: string;
+  title: string;
+  kind: ConversationKind | null;
+  messageCount: number;
+  /** 消した時刻。印が読めなければ null（自動では消えない）。 */
+  deletedAt: string | null;
+  /** 自動で消える時刻。 */
+  purgeAt: string | null;
+};
+
+/** 検索のための正規化。全角英数と半角カナをそろえ、大文字小文字を区別しない。 */
+export function normalizeForSearch(text: string): string {
+  return text.normalize('NFKC').toLowerCase();
+}
+
+const SNIPPET_BEFORE = 24;
+const SNIPPET_AFTER = 56;
+
+function snippetAround(text: string, at: number, length: number): string {
+  const start = Math.max(0, at - SNIPPET_BEFORE);
+  const end = Math.min(text.length, at + length + SNIPPET_AFTER);
+  const body = text.slice(start, end).replace(/\s+/g, ' ').trim();
+  return `${start > 0 ? '…' : ''}${body}${end < text.length ? '…' : ''}`;
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await fs.access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type NewMessage = Omit<StoredMessage, 'id' | 'parentId' | 'meta'> & {
   meta?: Omit<MessageMeta, 'createdAt'>;
 };
@@ -760,6 +803,121 @@ export class ConversationStore {
       purged += 1;
     }
     return purged;
+  }
+
+  /**
+   * 会話を探す（04-chat.md「検索」）。タイトルと本文（利用者とモデルの発言。思考と道具の結果は除く）を、
+   * 大文字小文字・全角半角を区別しない部分一致で。全部の会話ファイルを順に読む（索引は作らない）。
+   * 読むだけで、途中経過の回収はしない（生成中の会話を壊さないため）。枝分かれした版も探す。
+   */
+  async search(
+    query: string,
+    filter: { kind?: ConversationKind; limit?: number } = {},
+  ): Promise<{ items: ConversationSearchHit[]; problems: LoadProblem[] }> {
+    const needle = normalizeForSearch(query.trim());
+    const { items: headers, problems } = await this.list(filter.kind ? { kind: filter.kind } : {});
+    if (needle === '') return { items: [], problems };
+    const limit = filter.limit ?? 50;
+    const hits: ConversationSearchHit[] = [];
+    for (const header of headers) {
+      if (hits.length >= limit) break;
+      const title = normalizeForSearch(header.title);
+      const messages = await readMessages(this.messagesPath(header.id), header.id, problems);
+      let found: ConversationSearchHit | null = null;
+      for (const m of messages) {
+        if (m.role === 'tool' || m.meta.source === 'akari') continue;
+        const original = textOf(m.content);
+        const text = normalizeForSearch(original);
+        const at = text.indexOf(needle);
+        if (at >= 0) {
+          // 長さが変わらなければ位置がそろうので、元の文で見せる（そろわなければ正規化した文で）
+          const shown = text.length === original.length ? original : text;
+          found = { header, snippet: snippetAround(shown, at, needle.length), messageId: m.id };
+          break;
+        }
+      }
+      if (!found && title.includes(needle)) found = { header, snippet: null, messageId: null };
+      if (found) hits.push(found);
+    }
+    return { items: hits, problems };
+  }
+
+  /** ゴミ箱の中身。消した新しい順。印が読めないもの（いつ消したか分からない）も出す。 */
+  async listTrash(): Promise<TrashedConversation[]> {
+    let names: string[];
+    try {
+      names = await fs.readdir(this.trashDir);
+    } catch {
+      return [];
+    }
+    const out: TrashedConversation[] = [];
+    for (const id of names) {
+      if (!/^[0-9A-Z]{1,40}$/.test(id)) continue;
+      const dir = path.join(this.trashDir, id);
+      const head = await readJson<Partial<ConversationHeader>>(path.join(dir, `${id}.json`));
+      const mark = await readJson<{ deletedAt?: string }>(path.join(dir, 'deleted.json'));
+      const deletedAt =
+        mark.status === 'ok' && typeof mark.value.deletedAt === 'string'
+          ? mark.value.deletedAt
+          : null;
+      const h = head.status === 'ok' ? normalizeHeader(head.value, id) : null;
+      out.push({
+        id,
+        title: h?.title ?? '',
+        kind: h?.kind ?? null,
+        messageCount: h?.messageCount ?? 0,
+        deletedAt,
+        purgeAt:
+          deletedAt === null
+            ? null
+            : new Date(Date.parse(deletedAt) + TRASH_RETENTION_MS).toISOString(),
+      });
+    }
+    out.sort((a, b) => (b.deletedAt ?? '').localeCompare(a.deletedAt ?? ''));
+    return out;
+  }
+
+  /**
+   * ゴミ箱から元の場所へ戻す（07-data.md「削除」）。同じ ID の会話がすでにあれば戻さない（上書きしない）。
+   */
+  async restore(id: string): Promise<{ id: string }> {
+    if (!/^[0-9A-Z]{1,40}$/.test(id)) {
+      throw new AkariError('conversation.notFound', `ゴミ箱に会話 "${id}" がありません。`);
+    }
+    const src = path.join(this.trashDir, id);
+    let names: string[];
+    try {
+      names = await fs.readdir(src);
+    } catch {
+      throw new AkariError('conversation.notFound', `ゴミ箱に会話 "${id}" がありません。`);
+    }
+    const moving = names.filter((n) => n !== 'deleted.json');
+    for (const n of moving) {
+      if (await exists(path.join(this.dir, n))) {
+        throw new AkariError(
+          'conversation.restoreConflict',
+          `同じ ID の会話（${id}）がすでにあるため、戻せません。`,
+          { hint: '上書きはしません。ゴミ箱の中身はそのまま残しています。' },
+        );
+      }
+    }
+    await fs.mkdir(this.dir, { recursive: true });
+    for (const n of moving) await fs.rename(path.join(src, n), path.join(this.dir, n));
+    await fs.rm(src, { recursive: true, force: true });
+    return { id };
+  }
+
+  /** ゴミ箱を空にする。消した件数を返す。 */
+  async emptyTrash(): Promise<number> {
+    let names: string[];
+    try {
+      names = await fs.readdir(this.trashDir);
+    } catch {
+      return 0;
+    }
+    for (const n of names)
+      await fs.rm(path.join(this.trashDir, n), { recursive: true, force: true });
+    return names.length;
   }
 
   private get trashDir(): string {

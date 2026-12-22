@@ -1,6 +1,8 @@
 import {
   ConversationStore,
   chatTurn,
+  estimateTokens,
+  windowTokensFor,
   createProvider,
   getProviderError,
   isAkariError,
@@ -20,13 +22,16 @@ import {
 import type {
   AppInfo,
   ChatEvent,
+  ContextMeter,
   ConversationSummary,
   ConversationView,
   DisplayMessage,
   EditRequest,
   MessageRequest,
   RunState,
+  SearchResult,
   SendRequest,
+  TrashItem,
   SendResult,
   UiError,
 } from '../shared/api.js';
@@ -163,7 +168,60 @@ export class ChatService {
         message: 'この会話はエージェント（akari run）の会話です。Chat 画面ではまだ開けません。',
       });
     }
-    return this.view(conv);
+    return this.view(conv, await this.contextWindow(conv));
+  }
+
+  /** タイトルと本文を探す（04-chat.md「検索」）。デスクトップの会話だけ。 */
+  async search(query: string): Promise<SearchResult[]> {
+    const { items, problems } = await this.store.search(query, { kind: 'chat', limit: 50 });
+    for (const p of problems) this.logger.warn('desktop.search.problem', { message: p.message });
+    return items.map((h) => ({
+      id: h.header.id,
+      title: h.header.title,
+      updatedAt: h.header.updatedAt,
+      snippet: h.snippet,
+      running: this.runs.has(h.header.id),
+    }));
+  }
+
+  /** ゴミ箱へ移す（07-data.md「削除」）。生成中は移さない（書き込み先が消えるため）。 */
+  async trash(id: string): Promise<void> {
+    const conv = await this.conversation(id);
+    this.assertIdle(conv.id);
+    if (conv.header.kind !== 'chat') {
+      throw new UserFacingError({ message: 'エージェントの会話は、ここからは消せません。' });
+    }
+    try {
+      const r = await this.store.trash(conv.id);
+      this.logger.info('desktop.conversation.trashed', { conversationId: r.id, purged: r.purged });
+    } catch (err) {
+      throw new UserFacingError(toUiError(err));
+    }
+    this.openConversations.delete(conv.id);
+  }
+
+  async listTrash(): Promise<TrashItem[]> {
+    return (await this.store.listTrash()).map((t) => ({ ...t }));
+  }
+
+  async restore(id: string): Promise<TrashItem[]> {
+    try {
+      await this.store.restore(id);
+    } catch (err) {
+      throw new UserFacingError(toUiError(err));
+    }
+    this.logger.info('desktop.conversation.restored', { conversationId: id });
+    return this.listTrash();
+  }
+
+  /** ゴミ箱を空にする。「削除」と打ったものでなければ消さない（08-ui.md「破壊的操作の見せ方」）。 */
+  async emptyTrash(confirm: string): Promise<{ removed: number }> {
+    if (confirm !== '削除') {
+      throw new UserFacingError({ message: '確認の文字が違うため、空にしませんでした。' });
+    }
+    const removed = await this.store.emptyTrash();
+    this.logger.info('desktop.trash.emptied', { removed });
+    return { removed };
   }
 
   async send(req: SendRequest): Promise<SendResult> {
@@ -265,7 +323,7 @@ export class ChatService {
     } catch (err) {
       throw new UserFacingError(toUiError(err));
     }
-    return this.view(conv);
+    return this.view(conv, await this.contextWindow(conv));
   }
 
   stop(runId: string): void {
@@ -539,7 +597,63 @@ export class ChatService {
     }
   }
 
-  private view(conv: Conversation): ConversationView {
+  /**
+   * 次に送る先のモデルの文脈長。送るときと同じく今の接続先を使う（会話を作ったときの接続先ではない）。
+   * モデルが決まっていなければ、この会話で最後に答えたモデル。分からなければ null。
+   */
+  private async contextWindow(conv: Conversation): Promise<number | null> {
+    try {
+      const { config } = await loadConfig(this.root);
+      const ep = await resolveEndpoint(config, null, this.root);
+      const leaf = conv.header.activeLeafId;
+      const last = (leaf === null ? [] : [...conv.thread(leaf)])
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.meta.model);
+      const model = ep.defaultModel ?? this.modelCache.get(ep.id) ?? last?.meta.model;
+      return model ? windowTokensFor(config, ep.id, model) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 次に送るときに読ませる量（04-chat.md「トークン数の表示」）。
+   * 最後にサーバが数えた応答があれば、その「送った量＋書いた量」に、それより後の分の概算を足す。
+   * 書いた量には思考も含まれる（次は送らない）ので、多めに出る。警告には多めのほうが安全。
+   * サーバが数えていなければ、全部を文字数から概算する。
+   */
+  private meter(
+    conv: Conversation,
+    leaf: string | null,
+    window: number | null,
+  ): ContextMeter | null {
+    if (leaf === null) return null;
+    const thread = conv.thread(leaf);
+    let k = -1;
+    for (let i = thread.length - 1; i >= 0; i--) {
+      const m = thread[i]!;
+      if (m.role === 'assistant' && m.meta.usage && !m.meta.error && m.meta.usage.prompt > 0) {
+        k = i;
+        break;
+      }
+    }
+    if (k < 0) {
+      return {
+        tokens: estimateTokens(this.history(conv, leaf)),
+        estimated: true,
+        contextTokens: window,
+      };
+    }
+    const usage = thread[k]!.meta.usage!;
+    const rest = toApiMessages(thread.slice(k + 1), { dropFailedTurns: true });
+    return {
+      tokens: usage.prompt + usage.completion + (rest.length > 0 ? estimateTokens(rest) : 0),
+      estimated: rest.length > 0,
+      contextTokens: window,
+    };
+  }
+
+  private view(conv: Conversation, window: number | null): ConversationView {
     const run = this.runs.get(conv.id);
     // 生成中は、生成を始めた位置までを保存済みとして出し、その先（今回の発言と応答）は
     // RunState から出す。同じ文を二重に出さないため
@@ -576,6 +690,7 @@ export class ChatService {
       messages,
       problems: conv.problems.map((p) => p.message),
       run: run ? { ...run.state } : null,
+      meter: this.meter(conv, leaf, window),
     };
   }
 

@@ -95,6 +95,38 @@ export type ConversationView = {
   messages: DisplayMessage[];
   problems: string[];
   run: RunState | null;
+  /** 次に送るときに読ませる量。会話が空なら null。 */
+  meter: ContextMeter | null;
+};
+
+/**
+ * 文脈の量（04-chat.md「トークン数の表示」）。
+ * estimated が true なら文字数からの概算を含む（`~` を付けて出す）。
+ * contextTokens はモデルの文脈長。分からなければ null（警告を出さない）。
+ */
+export type ContextMeter = {
+  tokens: number;
+  estimated: boolean;
+  contextTokens: number | null;
+};
+
+/** 検索で当たった会話。snippet は本文で当たった箇所の前後（タイトルだけで当たったなら null）。 */
+export type SearchResult = {
+  id: string;
+  title: string;
+  updatedAt: string;
+  snippet: string | null;
+  running: boolean;
+};
+
+/** ゴミ箱の中の会話。kind が agent なら akari run の会話。見出しが読めなければ null。 */
+export type TrashItem = {
+  id: string;
+  title: string;
+  kind: 'chat' | 'agent' | null;
+  messageCount: number;
+  deletedAt: string | null;
+  purgeAt: string | null;
 };
 
 export type SendRequest = {
@@ -315,6 +347,15 @@ export type AkariApi = {
   /** http / https / mailto だけを既定のブラウザ等で開く。それ以外は開かない。 */
   openExternal(url: string): Promise<Result<null>>;
   copyText(text: string): Promise<Result<null>>;
+  /** タイトルと本文を部分一致で探す（デスクトップの会話だけ）。 */
+  searchConversations(query: string): Promise<Result<SearchResult[]>>;
+  /** ゴミ箱へ移す。生成中の会話は移せない。 */
+  trashConversation(id: string): Promise<Result<null>>;
+  listTrash(): Promise<Result<TrashItem[]>>;
+  /** ゴミ箱から元に戻す。戻した後のゴミ箱の中身を返す。 */
+  restoreConversation(id: string): Promise<Result<TrashItem[]>>;
+  /** ゴミ箱を空にする。confirm に「削除」と打ったものを渡す（取り違えの防止）。 */
+  emptyTrash(confirm: string): Promise<Result<{ removed: number }>>;
   settings(): Promise<Result<SettingsView>>;
   addEndpoint(input: EndpointInput): Promise<Result<SettingsView>>;
   updateEndpoint(req: EndpointUpdate): Promise<Result<SettingsView>>;
@@ -368,6 +409,11 @@ export const CHANNELS = {
   selectBranch: 'akari:conversations:select-branch',
   openExternal: 'akari:open-external',
   copyText: 'akari:copy-text',
+  searchConversations: 'akari:conversations:search',
+  trashConversation: 'akari:conversations:trash',
+  listTrash: 'akari:trash:list',
+  restoreConversation: 'akari:trash:restore',
+  emptyTrash: 'akari:trash:empty',
   chatEvent: 'akari:chat-event',
   settings: 'akari:settings:get',
   addEndpoint: 'akari:settings:endpoint-add',

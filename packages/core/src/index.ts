@@ -256,6 +256,9 @@ export {
 // 会話の保存（docs/spec/04-chat.md / 07-data.md）
 export {
   ConversationStore,
+  normalizeForSearch,
+  type ConversationSearchHit,
+  type TrashedConversation,
   Conversation,
   CONVERSATION_SCHEMA_VERSION,
   textOf,

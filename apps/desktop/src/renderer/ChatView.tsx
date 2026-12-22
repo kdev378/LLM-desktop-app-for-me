@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { ConversationView, RunState, UiError } from '../shared/api';
+import type { ContextMeter, ConversationView, RunState, UiError } from '../shared/api';
 import { Composer } from './Composer';
 import { LiveMessage, MessageItem, UserBubble, type MessageActions } from './Message';
 
@@ -79,6 +79,7 @@ export function ChatView(props: Props) {
               <Banner kind="error" error={props.endpointProblem} />
             ) : null}
           </div>
+          {view?.meter && !run ? <Meter meter={view.meter} /> : null}
           <Composer
             key={conversationId ?? 'new'}
             conversationId={conversationId}
@@ -91,6 +92,39 @@ export function ChatView(props: Props) {
         </div>
       </div>
     </main>
+  );
+}
+
+/** 警告を出す割合。デスクトップの会話は自動で圧縮しないので、早めに知らせる。 */
+const WARN_RATIO = 0.8;
+
+/**
+ * 文脈の量（04-chat.md「トークン数の表示」）。概算は頭に ~ を付け、実測と同じ見た目にしない。
+ * 文脈長が分からなければ警告しない（分からないことを警告に見せない）。
+ */
+function Meter({ meter }: { meter: ContextMeter }) {
+  const n = (v: number) => v.toLocaleString('ja-JP');
+  const basis = meter.estimated
+    ? '文字数からの概算です（サーバが数を返さなかった分を、2.2 文字で 1 トークンとして数えています）。'
+    : '直前の応答でサーバが数えた量です（送った分と書いた分。考えた分も含むため、多めに出ます）。';
+  const ratio = meter.contextTokens ? meter.tokens / meter.contextTokens : null;
+  return (
+    <div className="meter-wrap">
+      <p className="meter" title={basis}>
+        この会話: {meter.estimated ? '~' : ''}
+        {n(meter.tokens)}
+        {meter.contextTokens ? ` / ${n(meter.contextTokens)}` : ''} トークン
+        <span className="visually-hidden">（{basis}）</span>
+      </p>
+      {ratio !== null && ratio >= WARN_RATIO ? (
+        <p className="meter-warn" role="status">
+          {ratio >= 1
+            ? 'モデルが一度に読める量（文脈長）を超えています。送ると失敗するか、古い部分が読まれません。'
+            : `モデルが一度に読める量（文脈長）の ${Math.round(ratio * 100)}% まで来ました。`}
+          新しい会話を始めると確実です。
+        </p>
+      ) : null}
+    </div>
   );
 }
 

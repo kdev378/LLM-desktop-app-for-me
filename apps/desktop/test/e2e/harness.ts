@@ -74,6 +74,8 @@ export type FakeServerOptions = {
   apiKey?: string;
   /** /models が返すモデル。既定は fake-model だけ。 */
   models?: string[];
+  /** 指定すると、最後に使った量（usage）を返す。 */
+  usage?: { prompt: number; completion: number };
 };
 
 export async function startFakeServer(opts: FakeServerOptions = {}): Promise<FakeServer> {
@@ -128,6 +130,12 @@ export async function startFakeServer(opts: FakeServerOptions = {}): Promise<Fak
           await sleep(plan.delayMs);
         }
         send({}, 'stop');
+        if (opts.usage) {
+          const { prompt, completion } = opts.usage;
+          res.write(
+            `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: 'fake-model', choices: [], usage: { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion } })}\n\n`,
+          );
+        }
         res.write('data: [DONE]\n\n');
         res.end();
       });

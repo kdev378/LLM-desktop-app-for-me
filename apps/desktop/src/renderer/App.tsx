@@ -9,7 +9,7 @@ import type {
 } from '../shared/api';
 import { akari } from './api';
 import { Banner, ChatView } from './ChatView';
-import { Sidebar, type Lamp } from './Sidebar';
+import { SEARCH_INPUT_ID, Sidebar, type Lamp, type SearchState } from './Sidebar';
 import { Settings, type SettingsSection } from './Settings';
 import { SidebarIcon } from './icons';
 import { isMac } from './format';
@@ -36,6 +36,14 @@ export function App() {
   // 主領域に出すもの。設定は会話の画面と入れ替わる（docs/spec/11-roadmap.md「P7c の設計」）
   const [screen, setScreen] = useState<'chat' | 'settings'>('chat');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('endpoints');
+  const [search, setSearch] = useState<SearchState>({
+    query: '',
+    results: null,
+    searching: false,
+    error: null,
+  });
+  // 最後に頼んだ検索の番号。打ち続けている間の古い返事で上書きしない
+  const searchSeq = useRef(0);
 
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selectedId;
@@ -50,6 +58,8 @@ export function App() {
     } else setInfoError(r.error);
   }, []);
 
+  const queryRef = useRef('');
+  queryRef.current = search.query;
   const refreshList = useCallback(async () => {
     const r = await akari.listConversations();
     if (r.ok) {
@@ -57,6 +67,33 @@ export function App() {
       setListError(null);
     } else setListError(r.error.message);
   }, []);
+
+  const runSearch = useCallback(async (query: string) => {
+    const seq = ++searchSeq.current;
+    if (query.trim() === '') {
+      setSearch({ query, results: null, searching: false, error: null });
+      return;
+    }
+    const r = await akari.searchConversations(query);
+    if (seq !== searchSeq.current) return;
+    setSearch((s) => ({
+      ...s,
+      results: r.ok ? r.value : [],
+      searching: false,
+      error: r.ok ? null : r.error.message,
+    }));
+  }, []);
+
+  // 打つたびに探さず、手が止まってから探す（全部の会話を読むため）
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onQuery = useCallback(
+    (query: string) => {
+      setSearch((s) => ({ ...s, query, searching: query.trim() !== '', results: null }));
+      if (searchTimer.current) clearTimeout(searchTimer.current);
+      searchTimer.current = setTimeout(() => void runSearch(query), 250);
+    },
+    [runSearch],
+  );
 
   // 終わった生成。読み込みの返事が終わりの知らせより後に届いても、古い途中経過を戻さないため
   const endedRuns = useRef(new Set<string>());
@@ -262,6 +299,18 @@ export function App() {
     };
   }, [startFrom]);
 
+  const trash = useCallback(
+    async (id: string): Promise<UiError | null> => {
+      const r = await akari.trashConversation(id);
+      if (!r.ok) return r.error;
+      if (selectedRef.current === id) select(null);
+      void refreshList();
+      if (queryRef.current.trim() !== '') void runSearch(queryRef.current);
+      return null;
+    },
+    [refreshList, runSearch, select],
+  );
+
   const currentRun = selectedId !== null ? (runs[selectedId] ?? null) : null;
   const stop = useCallback(() => {
     if (currentRun) void akari.stop(currentRun.runId);
@@ -277,6 +326,11 @@ export function App() {
       } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         select(null);
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSidebarOpen(true);
+        // 閉じていたサイドバーが描かれてから入れる
+        requestAnimationFrame(() => document.getElementById(SEARCH_INPUT_ID)?.focus());
       } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         setSidebarOpen((o) => !o);
@@ -297,8 +351,11 @@ export function App() {
           selectedId={selectedId}
           info={info}
           lamp={lamp}
+          search={search}
+          onQuery={onQuery}
           onNew={() => select(null)}
           onSelect={select}
+          onTrash={trash}
           settingsOpen={screen === 'settings'}
           onSettings={(section) => {
             setSettingsSection(section);
@@ -346,6 +403,7 @@ export function App() {
             version={info?.version ?? null}
             onSection={setSettingsSection}
             onClose={() => setScreen('chat')}
+            onConversationsChanged={() => void refreshList()}
             onChanged={(v) => {
               // 見た目はその場で反映し、接続先の表示は読み直す
               setInfo((i) => (i ? { ...i, ui: v.ui } : i));

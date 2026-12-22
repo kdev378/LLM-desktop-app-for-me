@@ -297,6 +297,82 @@ test('いつ消されたか分からないゴミ箱の中身は、自動では�
   await fs.stat(stray);
 });
 
+test('ゴミ箱から元に戻せる。同じ ID の会話がすでにあれば上書きしない', async () => {
+  const { root, store } = await tmpStore();
+  const conv = await store.create({ kind: 'chat', workspace: null });
+  await conv.append({ role: 'user', content: text('戻したい会話') });
+  await store.trash(conv.id);
+  const listed = await store.listTrash();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]!.id, conv.id);
+  assert.equal(listed[0]!.title, '戻したい会話');
+  assert.equal(listed[0]!.kind, 'chat');
+  assert.ok(listed[0]!.purgeAt! > listed[0]!.deletedAt!);
+
+  await store.restore(conv.id);
+  assert.deepEqual(await store.listTrash(), []);
+  const back = await store.open(conv.id);
+  assert.equal(back.thread(back.header.activeLeafId!).length, 1);
+
+  // 同じ ID が両方にある（ありえないはずだが）ときは戻さず、どちらも残す
+  await store.trash(conv.id);
+  await fs.copyFile(
+    path.join(root, 'trash', 'conversations', conv.id, `${conv.id}.json`),
+    path.join(root, 'conversations', `${conv.id}.json`),
+  );
+  await assert.rejects(() => store.restore(conv.id), /すでにある/);
+  assert.equal((await store.listTrash()).length, 1);
+});
+
+test('ゴミ箱を空にすると、印の無いものも含めて全部消える', async () => {
+  const { root, store } = await tmpStore();
+  for (const t of ['一', '二']) {
+    const c = await store.create({ kind: 'chat', workspace: null });
+    await c.append({ role: 'user', content: text(t) });
+    await store.trash(c.id);
+  }
+  await fs.mkdir(path.join(root, 'trash', 'conversations', 'UNKNOWN'), { recursive: true });
+  assert.equal((await store.listTrash()).length, 3);
+  assert.equal(await store.emptyTrash(), 3);
+  assert.deepEqual(await store.listTrash(), []);
+  assert.equal(await store.emptyTrash(), 0);
+});
+
+test('検索はタイトルと本文を、大文字小文字・全角半角を区別せずに探す。思考と道具の結果は探さない', async () => {
+  const { store } = await tmpStore();
+  const a = await store.create({ kind: 'chat', workspace: null });
+  await a.append({ role: 'user', content: text('TypeScript の型の質問') });
+  await a.append({
+    role: 'assistant',
+    content: text('ジェネリクスを使うと、' + 'あ'.repeat(100) + ' 書けます'),
+    reasoning: '秘密の考え',
+  });
+  const b = await store.create({ kind: 'chat', workspace: null });
+  await b.append({ role: 'user', content: text('今日の天気') });
+  await b.setTitle('ＡＰＩの話');
+  const agent = await store.create({ kind: 'agent', workspace: '/tmp' });
+  await agent.append({ role: 'user', content: text('typescript を直して') });
+
+  const ts = await store.search('ｔｙｐｅｓｃｒｉｐｔ', { kind: 'chat' });
+  assert.deepEqual(
+    ts.items.map((h) => h.header.id),
+    [a.id],
+  );
+  assert.match(ts.items[0]!.snippet!, /TypeScript の型の質問/, '元の文で見せる');
+
+  const gen = await store.search('ジェネリクス');
+  assert.equal(gen.items.length, 1);
+  assert.ok(gen.items[0]!.snippet!.endsWith('…'), '長い本文は前後を切る');
+
+  const api = await store.search('api');
+  assert.equal(api.items[0]!.header.id, b.id);
+  assert.equal(api.items[0]!.snippet, null, 'タイトルだけで当たった');
+
+  assert.equal((await store.search('秘密の考え')).items.length, 0);
+  assert.equal((await store.search('   ')).items.length, 0);
+  assert.equal((await store.search('typescript')).items.length, 2, '種類を絞らなければ両方');
+});
+
 // ---------------- 同時に書く ----------------
 
 test('2つのプロセスから同じ会話へ同時に追記しても、メッセージは全部残る', async () => {

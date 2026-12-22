@@ -6,6 +6,7 @@ import { EndpointSettings } from './EndpointSettings';
 import { McpSettings } from './McpSettings';
 import { MemorySettings } from './MemorySettings';
 import { Segmented } from './settings-parts';
+import { TrashSettings } from './TrashSettings';
 import { WebSettings } from './WebSettings';
 
 /**
@@ -13,7 +14,8 @@ import { WebSettings } from './WebSettings';
  * 上の見出しのボタンで欄を選ぶ。設定ファイルは CLI と共通。
  */
 
-export type SettingsSection = 'endpoints' | 'mcp' | 'web' | 'memory' | 'appearance' | 'report';
+export type SettingsSection =
+  'endpoints' | 'mcp' | 'web' | 'memory' | 'appearance' | 'trash' | 'report';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'endpoints', label: '接続先' },
@@ -21,6 +23,7 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'web', label: 'Web' },
   { id: 'memory', label: '記憶' },
   { id: 'appearance', label: '見た目' },
+  { id: 'trash', label: 'ゴミ箱' },
   { id: 'report', label: '問題の報告' },
 ];
 
@@ -31,9 +34,18 @@ type Props = {
   onClose: () => void;
   /** 設定が変わった（サイドバーの接続先や、見た目に反映するため）。 */
   onChanged: (view: SettingsView) => void;
+  /** ゴミ箱から会話を戻した（サイドバーの一覧を読み直すため）。 */
+  onConversationsChanged: () => void;
 };
 
-export function Settings({ section, version, onSection, onClose, onChanged }: Props) {
+export function Settings({
+  section,
+  version,
+  onSection,
+  onClose,
+  onChanged,
+  onConversationsChanged,
+}: Props) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [loadError, setLoadError] = useState<UiError | null>(null);
 
@@ -104,6 +116,7 @@ export function Settings({ section, version, onSection, onClose, onChanged }: Pr
               {section === 'appearance' ? (
                 <AppearanceSettings settings={settings} onChanged={changed} />
               ) : null}
+              {section === 'trash' ? <TrashSettings onRestored={onConversationsChanged} /> : null}
               {section === 'report' ? <ReportSettings version={version} /> : null}
               <p className="settings-foot">
                 設定ファイル（<span className="mono">{settings.configPath}</span>）は CLI
