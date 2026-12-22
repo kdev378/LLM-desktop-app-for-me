@@ -360,6 +360,20 @@ test('起動して会話しても、アプリが自分から外へ通信しな�
   try {
     await sendMessage(page, 'やあ');
     await page.locator('.msg-meta', { hasText: 'fake-model' }).waitFor();
+    // 本文は同梱の書体で描かれる（OS に入っている書体ではなく、アプリの中から読んだもの）
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    const { root } = await cdp.send('DOM.getDocument');
+    const { nodeId } = await cdp.send('DOM.querySelector', {
+      nodeId: root.nodeId,
+      selector: '.msg-user .bubble',
+    });
+    const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+    assert.ok(
+      fonts.some((f) => f.isCustomFont && /Noto Sans JP/.test(f.familyName)),
+      JSON.stringify(fonts),
+    );
     await sleep(3000);
     assert.deepEqual(proxy.seen, []);
   } finally {
