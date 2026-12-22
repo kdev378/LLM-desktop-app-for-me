@@ -122,6 +122,28 @@ test('鍵が入りうるファイルは読めない', async () => {
   }
 });
 
+test('env.ts・config.env.ts のようなソースと、.env.example のような見本は読める', async () => {
+  const { ws, root } = await sandbox();
+  for (const name of [
+    'env.ts',
+    'env.d.ts',
+    'env.py',
+    'config.env.ts',
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+  ]) {
+    await fs.writeFile(path.join(root, name), 'x\n');
+    const r = await ws.resolve(name, 'read');
+    assert.equal(r.ok, true, `${name} は読めるはず`);
+  }
+  for (const name of ['.env.production', '.env.development', 'production.env', 'env']) {
+    await fs.writeFile(path.join(root, name), 'secret\n');
+    const r = await ws.resolve(name, 'read');
+    assert.equal(r.ok, false, `${name} は読めないはず`);
+  }
+});
+
 test('鍵らしい名前でも書き込みは止めない（作るのは利用者の意図）', async () => {
   const { ws } = await sandbox();
   const r = await ws.resolve('.env.example', 'write');

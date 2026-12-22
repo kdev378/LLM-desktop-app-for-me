@@ -1,3 +1,4 @@
+import { dropNulls } from './types.js';
 import { spawn } from 'node:child_process';
 import { looksBlocked, sandboxCommand, type SandboxedCommand } from './sandbox.js';
 import { z } from 'zod';
@@ -168,7 +169,7 @@ export const runCommandTool: ToolSpec = {
     required: ['command'],
   },
   async preview(raw, ctx): Promise<ToolPreview | undefined> {
-    const a = args.safeParse(raw);
+    const a = args.safeParse(dropNulls(raw));
     if (!a.success) return undefined;
     const cwd = await resolveCwd(a.data.cwd, ctx);
     return {
@@ -178,7 +179,7 @@ export const runCommandTool: ToolSpec = {
     };
   },
   async run(raw, ctx) {
-    const parsed = args.safeParse(raw);
+    const parsed = args.safeParse(dropNulls(raw));
     if (!parsed.success) {
       return denied(
         `引数が正しくありません: ${parsed.error.issues.map((i) => i.message).join(' / ')}`,
@@ -312,17 +313,15 @@ function execute(
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
-    let stdout = '';
-    let stderr = '';
+    const limit = ctx.limits.toolOutputLimitBytes * 2; // 収集の上限。表示の切り詰めとは別
+    const out = new HeadTail(limit);
+    const err = new HeadTail(limit);
     let timedOut = false;
     let aborted = false;
     let settled = false;
 
-    const limit = ctx.limits.toolOutputLimitBytes * 2; // 収集の上限。表示の切り詰めとは別
     const append = (which: 'stdout' | 'stderr', text: string) => {
-      if (which === 'stdout') {
-        if (stdout.length < limit) stdout += text;
-      } else if (stderr.length < limit) stderr += text;
+      (which === 'stdout' ? out : err).push(text);
       ctx.onOutput?.(which, text);
     };
 
@@ -362,15 +361,56 @@ function execute(
       settled = true;
       clearTimeout(timer);
       ctx.signal.removeEventListener('abort', onAbort);
-      resolve({ code, stdout, stderr, timedOut, aborted });
+      resolve({ code, stdout: out.text(), stderr: err.text(), timedOut, aborted });
     };
 
-    child.on('error', (err) => {
-      stderr += `\n起動できませんでした: ${err.message}`;
+    child.on('error', (e) => {
+      err.push(`\n起動できませんでした: ${e.message}`);
       finish(127);
     });
     child.on('close', (code, signal) => {
       finish(code ?? (signal ? 143 : 1));
     });
   });
+}
+
+/**
+ * 長い出力の先頭と末尾を残す入れ物。上限を超えたら真ん中を落とし、落とした量を数える。
+ * 失敗したテストの要約やビルドのエラーは末尾に出るので、先頭だけ残すと肝心なところが消える。
+ */
+export class HeadTail {
+  private head = '';
+  private tail = '';
+  private dropped = 0;
+  private readonly headCap: number;
+  private readonly tailCap: number;
+
+  constructor(limitChars: number) {
+    this.headCap = Math.floor(limitChars * 0.6);
+    this.tailCap = limitChars - this.headCap;
+  }
+
+  push(text: string): void {
+    if (this.head.length < this.headCap) {
+      const room = this.headCap - this.head.length;
+      this.head += text.slice(0, room);
+      text = text.slice(room);
+      if (text === '') return;
+    }
+    this.tail += text;
+    if (this.tail.length > this.tailCap * 2) this.trim();
+  }
+
+  text(): string {
+    this.trim();
+    if (this.dropped === 0) return this.head + this.tail;
+    return `${this.head}\n…（出力が長いため、途中の ${this.dropped} 文字は受け取っていません）…\n${this.tail}`;
+  }
+
+  private trim(): void {
+    const over = this.tail.length - this.tailCap;
+    if (over <= 0) return;
+    this.tail = this.tail.slice(over);
+    this.dropped += over;
+  }
 }

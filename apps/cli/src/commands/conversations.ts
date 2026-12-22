@@ -200,6 +200,7 @@ function describeReason(reason: string): string {
     error: 'エラー',
     denied: '拒否',
     loop: '繰り返しで停止',
+    truncated: '応答が途中で切れたまま',
     interrupted: '途中で終了',
   };
   return map[reason] ?? reason;

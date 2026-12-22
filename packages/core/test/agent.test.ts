@@ -246,11 +246,15 @@ test('拒否リストのコマンドは full でも承認を出さずに拒否�
   assert.match(result.summary, /拒否リスト/);
 });
 
-test('同じ呼び出しが3回続くとループとみなして停止する', async () => {
+test('同じ呼び出しの3回目は実行せずにモデルへ伝え、4回目で停止する', async () => {
   const { workspace, home } = await setup({ 'a.txt': 'x\n' });
   const same = { tool: 'read_file', args: { path: 'a.txt' } } as const;
+  // 引数の順序だけ違うものも同じ呼び出しとみなす
+  const reordered = { tool: 'read_file', args: { limit: 10, path: 'a.txt' } } as const;
+  const sameWithLimit = { tool: 'read_file', args: { path: 'a.txt', limit: 10 } } as const;
+  const provider = script(same, same, same, same, { text: '終わり' });
   const session = Session.create({
-    provider: script(same, same, same, same, same, { text: '終わり' }),
+    provider,
     model: 'fake-model',
     workspace,
     root: home,
@@ -259,13 +263,95 @@ test('同じ呼び出しが3回続くとループとみなして停止する', a
   });
   const { end, events } = await run(session, '読んで');
   assert.equal(end.reason, 'loop');
-  // 3回目は実行しないので画面に出ない。止めた呼び出しの中身は知らせに出す
+  // 実行したのは2回。3回目は実行せず「繰り返している」と結果で返す
   assert.equal(events.filter((e) => e.type === 'tool-start').length, 2);
-  const notice = events.find((e) => e.type === 'notice' && /回続いた/.test(e.message));
+  const third = provider.calls[3]!.messages.at(-1)!;
+  assert.equal(third.role, 'tool');
+  assert.match(third.content, /繰り返している.*実行していません/);
+  const stop = events.find((e) => e.type === 'notice' && /停止しました/.test(e.message));
   assert.match(
-    notice && notice.type === 'notice' ? notice.message : '',
-    /3 回目は実行せずに停止しました: read_file \{"path":"a\.txt"\}/,
+    stop && stop.type === 'notice' ? stop.message : '',
+    /実行せずに停止しました: read_file \{"path":"a\.txt"\}/,
   );
+
+  // 3回目で警告を受けて別の手に変えれば、止めずに続く
+  const p2 = script(reordered, sameWithLimit, reordered, { text: 'ここまでで答えます' });
+  const s2 = Session.create({
+    provider: p2,
+    model: 'fake-model',
+    workspace,
+    root: home,
+    permissionMode: 'full',
+    maxSteps: 10,
+  });
+  const r2 = await run(s2, '読んで');
+  assert.equal(r2.end.reason, 'done');
+  assert.equal(
+    r2.events.filter((e) => e.type === 'tool-start').length,
+    2,
+    '順序違いも同じ呼び出し',
+  );
+});
+
+test('2つの呼び出しを交互に繰り返すのも検出する（A→B→A→B→A は実行しない）', async () => {
+  const { workspace, home } = await setup({ 'a.txt': 'x\n', 'b.txt': 'y\n' });
+  const a = { tool: 'read_file', args: { path: 'a.txt' } } as const;
+  const b = { tool: 'read_file', args: { path: 'b.txt' } } as const;
+  const session = Session.create({
+    provider: script(a, b, a, b, a, b, a, { text: '終わり' }),
+    model: 'fake-model',
+    workspace,
+    root: home,
+    permissionMode: 'full',
+    maxSteps: 20,
+  });
+  const { end, events } = await run(session, '読んで');
+  assert.equal(end.reason, 'loop');
+  assert.equal(events.filter((e) => e.type === 'tool-start').length, 4);
+});
+
+test('長さの上限で切れた応答は「完了」にせず、続きを2回まで頼み、それでも切れたら truncated で終わる', async () => {
+  const { workspace, home } = await setup();
+  const cut = { text: '途中まで', finish: 'length' } as const;
+  const provider = script(cut, { text: 'の続きで完了' });
+  const session = Session.create({ provider, model: 'fake-model', workspace, root: home });
+  const { end, events } = await run(session, '長く説明して');
+  assert.equal(end.reason, 'done', '続きを頼んで書き終えれば完了');
+  assert.equal(provider.calls.length, 2);
+  assert.match(provider.calls[1]!.messages.at(-1)!.content, /\[akari\].*切れました/);
+  assert.ok(events.some((e) => e.type === 'notice' && /途中で切れました/.test(e.message)));
+
+  const p2 = script(cut, cut, cut, { text: '使われない' });
+  const s2 = Session.create({ provider: p2, model: 'fake-model', workspace, root: home });
+  const r2 = await run(s2, '長く説明して');
+  assert.equal(r2.end.reason, 'truncated');
+  assert.equal(p2.calls.length, 3, '最初の1回と、続きを2回まで');
+  assert.ok(r2.events.some((e) => e.type === 'notice' && /切れたままです/.test(e.message)));
+});
+
+test('長さの上限で切れて道具の引数が壊れたら、その理由をモデルへ伝える', async () => {
+  const { workspace, home } = await setup();
+  const provider = script(
+    {
+      tool: 'write_file',
+      args: null,
+      rawArgs: '{"path":"a.txt","content":"長い',
+      finish: 'length',
+    },
+    { text: '分けて書きます' },
+  );
+  const session = Session.create({
+    provider,
+    model: 'fake-model',
+    workspace,
+    root: home,
+    permissionMode: 'full',
+  });
+  await run(session, '書いて');
+  const result = provider.calls[1]!.messages.at(-1)!;
+  assert.equal(result.role, 'tool');
+  assert.match(result.content, /JSONとして読めません/);
+  assert.match(result.content, /長さの上限で途中で切れたため/);
 });
 
 test('ステップ上限に達したら max-steps で終わる', async () => {
@@ -988,9 +1074,12 @@ test('答え終わる直前に差し込まれた追記も、取りこぼさず�
   const provider = script({ text: '一つ目の答え' }, { text: '追記への答え' });
   const session = Session.create({ provider, model: 'fake-model', workspace, root: home });
   const events: RunEvent[] = [];
+  let injected = false;
   for await (const ev of session.send('質問')) {
     events.push(ev);
-    if (ev.type === 'text-delta' && provider.calls.length === 1) session.inject('もう一つ');
+    if (ev.type === 'text-delta' && provider.calls.length === 1 && !injected) {
+      injected = session.inject('もう一つ');
+    }
   }
   assert.equal(provider.calls.length, 2);
   assert.equal(provider.calls[1]!.messages.at(-1)!.content, 'もう一つ');

@@ -78,7 +78,7 @@ type RunSummary = {
   startedAt: string;
   endedAt?: string;
   /** 終わり方。成功した実行だけを数えたい用途（将来のスキル化など）のために残す。 */
-  reason?: "done" | "aborted" | "max-steps" | "error" | "denied" | "loop" | "interrupted";
+  reason?: "done" | "aborted" | "max-steps" | "error" | "denied" | "loop" | "context-full" | "truncated" | "interrupted";
   model: string;
   endpointId: string;
 };

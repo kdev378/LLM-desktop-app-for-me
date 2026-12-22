@@ -56,3 +56,19 @@ test('ToolCallBuffer: id を返さないサーバには連番を振る', () => {
   b.add({ index: 0, function: { name: 'x', arguments: '{}' } });
   assert.equal(b.finish()[0].id, 'call_0');
 });
+
+test('index を省いた並列の呼び出しでも、id が違えば別の呼び出しとして返す', () => {
+  const b = new ToolCallBuffer();
+  b.add({ id: 'call_a', function: { name: 'read_file', arguments: '{"path":' } });
+  b.add({ function: { arguments: '"a.ts"}' } });
+  b.add({ id: 'call_b', function: { name: 'read_file', arguments: '{"path":"b.ts"}' } });
+  const calls = b.finish();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(
+    calls.map((c) => [c.id, c.argumentsRaw]),
+    [
+      ['call_a', '{"path":"a.ts"}'],
+      ['call_b', '{"path":"b.ts"}'],
+    ],
+  );
+});

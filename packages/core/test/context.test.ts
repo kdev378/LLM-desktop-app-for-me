@@ -13,6 +13,8 @@ import {
   compactThreshold,
   compact,
   compactionBudget,
+  answerTokens,
+  truncationGroups,
   defaultConfig,
   type ChatEvent,
   type ChatRequest,
@@ -168,14 +170,27 @@ test('項目が文字列だけなら、根拠の無い項目として受け付�
   assert.equal(r.ok && r.bareItems, 1);
 });
 
-test('知らない ID を根拠にした項目は、残したうえで根拠を空にする', () => {
+test('知らない ID を根拠にした項目は、残したうえで知らない ID だけを外す', () => {
   const r = parseDigest(
     fence({ confirmed: [{ text: '事実', sources: ['A', 'ZZZ'] }] }),
     new Set(['A']),
   );
   assert.ok(r.ok);
-  assert.deepEqual(r.ok && r.digest.confirmed[0], { text: '事実', sources: [] });
+  assert.deepEqual(r.ok && r.digest.confirmed[0], { text: '事実', sources: ['A'] });
   assert.equal(r.ok && r.unknownSources, 1);
+});
+
+test('圧縮の応答の上限は、文脈の残りを超えない（狭い文脈で 4096 を頼んで断られない）', () => {
+  const messages = [{ role: 'user' as const, content: 'あ'.repeat(4000) }];
+  const req = { windowTokens: 4096, reasoningTokens: 1024 };
+  const n = answerTokens(req, messages, 1);
+  const input = Math.ceil((4000 / 2.2) * 1.1);
+  assert.ok(n <= Math.floor(4096 * 0.95) - input || n === 512, `上限 ${n}`);
+  assert.ok(n < 4096);
+  assert.equal(
+    answerTokens({ windowTokens: null, reasoningTokens: 1024 }, messages, 1),
+    4096 + 1024,
+  );
 });
 
 test('圧縮する範囲は、最初の依頼・最新の依頼・直近の手を残し、手の途中では切らない', () => {
@@ -765,4 +780,30 @@ test('文脈長が分からなければ上限を伸ばさず、そう伝える',
   assert.equal(r.fallback, 'parse-failed');
   assert.equal(calls.length, 1);
   assert.match(r.notes.join('\n'), /文脈長が分からないため伸ばしていません/);
+});
+
+test('切り詰めは古い手の出力から。直前の手の出力（いま読むもの）は最後の手段にする', () => {
+  const e = (id: string, role: string, extra: Record<string, unknown> = {}) =>
+    ({ id, role, text: id, ...extra }) as never;
+  const entries = [
+    e('u1', 'user'),
+    e('a1', 'assistant'),
+    e('t1', 'tool', { toolCallId: 'c1', toolName: 'read_file', ok: true }),
+    e('a2', 'assistant'),
+    e('t2', 'tool', { toolCallId: 'c2', toolName: 'read_file', ok: true }),
+    e('a3', 'assistant'),
+    e('t3', 'tool', { toolCallId: 'c3', toolName: 'read_file', ok: true }),
+    e('t4', 'tool', { toolCallId: 'c4', toolName: 'read_file', ok: true }),
+  ];
+  const [older, latest] = truncationGroups(entries, new Set(['t1']));
+  assert.deepEqual(
+    older.map((x: { id: string }) => x.id),
+    ['t2'],
+    '圧縮済みは除き、古い手の出力',
+  );
+  assert.deepEqual(
+    latest.map((x: { id: string }) => x.id),
+    ['t3', 't4'],
+    '直前の手の出力は後回し',
+  );
 });

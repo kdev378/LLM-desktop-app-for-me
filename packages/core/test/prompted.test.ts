@@ -723,3 +723,78 @@ test('道具を含むリクエストに 404（道具に対応した提供元が�
     'model_not_found',
   );
 });
+
+test('akari-tool の JSON の中に ``` が入っていても、途中で切らずに読む', () => {
+  const args = { path: 'README.md', content: '使い方:\n```ts\nconst x = 1;\n```\n以上' };
+  const text = `書きます。\n\`\`\`akari-tool\n${JSON.stringify({ name: 'write_file', arguments: args })}\n\`\`\`\n終わり`;
+  const r = extractPromptedCalls(text);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.calls.length, 1);
+  assert.deepEqual(JSON.parse(r.calls[0]!.argumentsRaw), args);
+  // 閉じのフェンスが同じ行にあっても読める。2つ続けても両方読む
+  const two =
+    '```akari-tool\n{"name":"a","arguments":{}}```\n```akari-tool\n{"name":"b","arguments":{"s":"}{\\"```"}}\n```';
+  assert.deepEqual(
+    extractPromptedCalls(two).calls.map((c) => c.name),
+    ['a', 'b'],
+  );
+});
+
+test('利用者側のメッセージが続けて並ばない（代替方式で道具を2つ呼んだとき・空の応答を飛ばしたとき）', async () => {
+  const { buildApiMessages } = await import('../dist/index.js');
+  const entries = [
+    { id: '1', role: 'user', text: '2つ読んで' },
+    {
+      id: '2',
+      role: 'assistant',
+      text: '読みます',
+      toolCalls: [
+        { id: 'p1', name: 'read_file', argumentsRaw: '{}', origin: 'prompted' },
+        { id: 'p2', name: 'read_file', argumentsRaw: '{}', origin: 'prompted' },
+      ],
+    },
+    {
+      id: '3',
+      role: 'tool',
+      toolCallId: 'p1',
+      toolName: 'read_file',
+      ok: true,
+      text: 'A',
+      origin: 'prompted',
+    },
+    {
+      id: '4',
+      role: 'tool',
+      toolCallId: 'p2',
+      toolName: 'read_file',
+      ok: true,
+      text: 'B',
+      origin: 'prompted',
+    },
+    { id: '5', role: 'assistant', text: '' },
+    { id: '6', role: 'user', text: '続けて' },
+  ] as never;
+  const out = buildApiMessages(entries);
+  for (let i = 1; i < out.length; i++) {
+    assert.ok(
+      !(out[i]!.role === 'user' && out[i - 1]!.role === 'user'),
+      `位置 ${i} で利用者が続いた`,
+    );
+  }
+  const last = out.at(-1)!;
+  assert.match(
+    last.content,
+    /\[akari-tool-result\][\s\S]*A[\s\S]*\[akari-tool-result\][\s\S]*B[\s\S]*続けて/,
+  );
+});
+
+test('指示ファイルの上限はバイトで数える（日本語でも 32KB を超えない）', async () => {
+  const { loadInstructionFiles, sliceBytes } = await import('../dist/index.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'akari-inst-'));
+  await fs.writeFile(path.join(dir, 'AGENTS.md'), 'あ'.repeat(20_000)); // 60KB
+  const loaded = await loadInstructionFiles(dir);
+  const total = loaded.reduce((n, f) => n + Buffer.byteLength(f.text), 0);
+  assert.ok(total <= 32 * 1024, `合計 ${total} バイト`);
+  assert.ok(total > 30 * 1024, '上限近くまでは入れる');
+  assert.equal(sliceBytes('あいう', 4), 'あ', '文字の途中で切らない');
+});

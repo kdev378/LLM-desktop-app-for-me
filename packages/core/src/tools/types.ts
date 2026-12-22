@@ -21,8 +21,8 @@ export type ToolLimits = {
 export const DEFAULT_LIMITS: ToolLimits = {
   toolOutputLimitBytes: 100_000,
   commandTimeoutMs: 120_000,
-  readMaxLines: 2000,
-  readMaxBytes: 262_144,
+  readMaxLines: 400,
+  readMaxBytes: 65_536,
   deniedCommands: [],
 };
 
@@ -109,4 +109,14 @@ export type McpTrust = 'ask' | 'readOnly' | 'full';
 
 export function denied(message: string, kind: ToolResult['errorKind'] = 'denied'): ToolResult {
   return { ok: false, summary: message, content: message, errorKind: kind };
+}
+
+/**
+ * 値が null の引数は「指定なし」として落とす。小さいモデルは省略の代わりに
+ * `"limit": null` と書き、それを弾くと無駄な1手になる（gemma-4-e4b、2026-10-28）。
+ * 必須の引数が null なら、落とした結果「ありません」として弾かれる。
+ */
+export function dropNulls(args: unknown): unknown {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return args;
+  return Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null));
 }

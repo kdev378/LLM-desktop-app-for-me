@@ -36,7 +36,9 @@ export type ResolveResult = ResolveOk | ResolveDenied;
 
 /** 読み取りを禁じるファイル名。鍵や資格情報が入りやすいもの。 */
 const SECRET_FILE_PATTERNS: RegExp[] = [
-  /(^|\.)env(\..+)?$/i, // .env, .env.local, env
+  /^\.env(\..+)?$/i, // .env, .env.local, .env.production（見本は下で外す）
+  /^env$/i,
+  /.\.env$/i, // production.env など、拡張子が .env のもの（env.ts・config.env.ts は当たらない）
   /^credentials\.json$/i,
   /^\.npmrc$/i,
   /^\.netrc$/i,
@@ -46,8 +48,12 @@ const SECRET_FILE_PATTERNS: RegExp[] = [
 
 /** 鍵や資格情報が入りうるファイル名か。ファイルの道具とコマンドの閉じ込め（sandbox.ts）で同じ規則を使う。 */
 export function isSecretName(base: string): boolean {
+  if (ENV_SAMPLE.test(base)) return false;
   return SECRET_FILE_PATTERNS.some((re) => re.test(base));
 }
+
+/** 公開用の見本（.env.example など）。中身は見本なので読ませる（2026-12-22 オーナー了承）。 */
+const ENV_SAMPLE = /^\.env(\..+)?\.(example|sample|template|dist)$/i;
 
 /** 書き込みを禁じるディレクトリ（作業フォルダからの相対）。 */
 const NO_WRITE_DIRS = ['.git'];

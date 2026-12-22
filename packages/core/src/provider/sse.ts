@@ -78,13 +78,26 @@ export type ToolCallAccumulator = {
 
 export class ToolCallBuffer {
   private byIndex = new Map<number, ToolCallAccumulator>();
+  /** 最後に書き足した枠。index を省いた断片はここへつなぐ。 */
+  private lastIndex = 0;
+
+  private nextFree(): number {
+    return this.byIndex.size === 0 ? 0 : Math.max(...this.byIndex.keys()) + 1;
+  }
 
   add(delta: {
     index?: number;
     id?: string;
     function?: { name?: string; arguments?: string };
   }): void {
-    const index = delta.index ?? 0;
+    let index = delta.index ?? this.lastIndex;
+    // index を省くサーバがある。id が直前の呼び出しと違えば、別の呼び出しとして新しい枠に入れる
+    // （同じ枠へつなぐと、2つの呼び出しの引数が1つに混ざる）
+    if (delta.index === undefined && delta.id) {
+      const last = this.byIndex.get(this.lastIndex);
+      if (last && last.id !== '' && last.id !== delta.id) index = this.nextFree();
+    }
+    this.lastIndex = index;
     const cur = this.byIndex.get(index) ?? { index, id: '', name: '', argumentsRaw: '' };
     if (delta.id) cur.id = delta.id;
     if (delta.function?.name) cur.name += delta.function.name;

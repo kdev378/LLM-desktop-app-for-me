@@ -6,8 +6,8 @@ import type { ChatEvent, ChatRequest, ModelInfo, Provider } from '../dist/index.
  */
 
 export type Scripted =
-  | { text: string }
-  | { tool: string; args: unknown; id?: string }
+  | { text: string; finish?: 'stop' | 'length' }
+  | { tool: string; args: unknown; id?: string; rawArgs?: string; finish?: 'tool_calls' | 'length' }
   | { tools: Array<{ tool: string; args: unknown; id?: string }> }
   | { error: 'unreachable' | 'bad_request' };
 
@@ -46,7 +46,7 @@ export function fakeProvider(script: Scripted[]): Provider & { calls: ChatReques
       }
       if ('text' in step) {
         for (const piece of chunk(step.text)) yield { type: 'text-delta', text: piece };
-        yield { type: 'finish', reason: 'stop' };
+        yield { type: 'finish', reason: step.finish ?? 'stop' };
         return;
       }
       const list = 'tools' in step ? step.tools : [step];
@@ -55,10 +55,14 @@ export function fakeProvider(script: Scripted[]): Provider & { calls: ChatReques
           type: 'tool-call',
           id: t.id ?? `call_${turn}_${i}`,
           name: t.tool,
-          argumentsRaw: JSON.stringify(t.args),
+          argumentsRaw:
+            'rawArgs' in t && t.rawArgs !== undefined ? t.rawArgs : JSON.stringify(t.args),
         };
       }
-      yield { type: 'finish', reason: 'tool_calls' };
+      yield {
+        type: 'finish',
+        reason: 'finish' in step && step.finish ? step.finish : 'tool_calls',
+      };
     },
   };
 }

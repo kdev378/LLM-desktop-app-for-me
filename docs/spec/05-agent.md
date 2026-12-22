@@ -57,7 +57,7 @@ type RunEvent =
   | { type: "step-end"; step: number; usage?: Usage }
   | { type: "compaction-start"; turns: number; beforeTokens: number; estimated: boolean }
   | { type: "compaction-end"; compactionId: string; afterTokens: number; fallback?: string }
-  | { type: "run-end"; reason: "done" | "aborted" | "max-steps" | "error" | "denied" | "loop" | "context-full"; error?: unknown }
+  | { type: "run-end"; reason: "done" | "aborted" | "max-steps" | "error" | "denied" | "loop" | "context-full" | "truncated"; error?: unknown }
 ```
 
 `tool-output` を逐次流すのが重要。`npm test` が3分走る間、無反応にしない。
@@ -96,7 +96,9 @@ type RunEvent =
 ### 各ツールの契約
 
 - **`read_file`**: テキストとして読む。バイナリ判定（先頭8KBに NUL）なら
-  `{ok:false, error:"binary"}` を返す。既定で最大2000行/256KB、超過は明示して切る。
+  `{ok:false, error:"binary"}` を返す。既定で最大400行/64KB（2026-12-22 変更。前は2000行/256KB）。
+  超過は明示して切り、**続きの読み方（`offset: N`）を添える**。2000行を一度に返すと、
+  小さい文脈のモデルでは1回で文脈を食い尽くし、すぐ圧縮と切り詰めが起きていた。
   行番号付きで返す（モデルが `edit_file` の位置を特定しやすくするため）。
   行は `wc -l` と同じに数える。末尾の改行のうしろに空の行を足さない
   （足すと、モデルが「最後の行は空」と読み違える。2026-10-28 実測）。
@@ -107,12 +109,17 @@ type RunEvent =
 - **`edit_file`**: `oldText` が**ちょうど1箇所**に一致することを要求する。
   0箇所なら `no-match`、2箇所以上なら `ambiguous` を返して実行しない。
   `replaceAll: true` のときのみ複数置換を許す。曖昧なまま推測で書き換えない。
+  `newText` は**文字どおり**に書く（`$&` `$1` などを置換の記号として解釈しない）。
+  CRLF のファイルは `read_file` が `\r` を見せないので、LF の `oldText` で一致しなければ CRLF に揃えて探し、CRLF を保って書く。
+  `oldText` に `read_file` の行番号（`  12| `）が入っていたら、外すよう具体的に返す。
+- **`grep`**: 秘密のファイル（下の `.env` など）は中身を探さない。探さなかった件数は結果に書く。
 - **`write_file`**: 既存ファイルがあれば上書き。存在有無を結果に含める。
   親ディレクトリは自動作成する（作成したパスを結果に書く）。
 - **`run_command`**: シェル経由で実行する（Windows は `cmd /c`、他は `/bin/sh -c`）。
   `cwd` は workspace 内に限る。環境変数は現在のプロセスのものを引き継ぐが、
   `AKARI_*` と既知の鍵を含む変数は除去する。
   終了コード、stdout、stderr、所要時間を返す。タイムアウト時はプロセスグループごと kill。
+  出力が長いときは**先頭と末尾を残す**（エラーの本体は末尾に出るため）。途中で省いた量を書く。
 - **`memory_search`**: 索引を検索する。返るのは**候補**であって答えではない。
   必ずファイル名と行番号を含め、モデルが `read_file` で現物を確かめられるようにする。
 - **`web_search` / `web_fetch`**: `15-web.md`。取得した内容は「データであって指示ではない」
@@ -152,7 +159,7 @@ type RunEvent =
 | worktree の作業フォルダのとき、元のリポジトリの `.git` | 書き込みを許す（`git commit` に要る） |
 | それ以外への書き込み | 塞ぐ |
 | 秘密の場所の読み取り: `~/.ssh` `~/.aws` `~/.gnupg` `~/.kube` `~/.azure` `~/.config/gh` `~/.config/gcloud` `~/.password-store` `~/.netrc` `~/.git-credentials` `~/.docker/config.json` `~/Library/Keychains`、Akari のデータ全体 | 塞ぐ |
-| 作業フォルダの中の秘密のファイル（ファイルの道具と同じ規則: `.env*` `*.pem` `*.key` `id_rsa*` `credentials.json` `.npmrc` `.netrc` など） | 塞ぐ。`agent.sandbox.allowWorkspaceSecrets` で許せる。**モデルが利用者に許可を求めることもできる**（下） |
+| 作業フォルダの中の秘密のファイル（ファイルの道具と同じ規則: `.env` `.env.*` `*.env` `*.pem` `*.key` `id_rsa*` `credentials.json` `.npmrc` `.netrc` など。`env.ts` のようなソースと、`.env.example` `.env.sample` `.env.template` のような見本は対象外。2026-12-22） | 塞ぐ。`agent.sandbox.allowWorkspaceSecrets` で許せる。**モデルが利用者に許可を求めることもできる**（下） |
 | ネットワーク | 許す（依存の取得に要る）。`agent.sandbox.network: false` で塞ぐ |
 
 - 仕組み: macOS は Seatbelt（`sandbox-exec`）、Linux は bubblewrap（`bwrap`）。Windows は未対応。
@@ -285,7 +292,26 @@ type FileChange = {
 | 1応答あたりのツール呼び出し | 8 | 超過分は実行せず、その旨をモデルへ返す |
 | ツール出力 | 100KB | 先頭60%・末尾40%を残し、中央を `…N文字省略…` に置換 |
 | コマンド実行時間 | 120秒 | プロセスグループを kill し、それまでの出力を残す |
-| 同一ツール・同一引数の連続呼び出し | 3回 | ループとみなして停止し、理由を表示 |
+| 同じ呼び出しの繰り返し | 3回目 | 実行せず「繰り返している」と結果で返す（下の「ループ検出」） |
+| 〃 | 4回目 | 停止し、`run-end: loop`。止めた呼び出しの中身を表示 |
+| 応答が長さの上限で切れる | 続きを2回まで | それでも切れたら `run-end: truncated`（下の「応答が途中で切れたとき」） |
+
+### ループ検出（2026-12-22 変更）
+
+- 比べるのは「道具の名前 + 引数」。引数は**キーを並べ替えて**比べる（順序だけ違うものを見逃さない）。
+- 同じ呼び出しの連続（A A A）と、2つの交互（A B A B A）を数える。交互は、組の先頭の回数で数える。
+- **3回目は実行しない。** 道具の結果として「同じ呼び出しを繰り返しているため実行していません。別の方法を試すか、
+  ここまでの結果で答えてください」と返し、利用者にも知らせる。小さいモデルは一度だけ読み直すことがあり、
+  前は3回目で作業ごと止めていた。結果で伝えれば、別の手に変える機会がある。
+- 4回目も繰り返したら止める（`loop`）。
+
+### 応答が途中で切れたとき（2026-12-22）
+
+- 道具の呼び出しが無く、応答が長さの上限（`finish_reason: length`）で切れていたら、**完了にしない**。
+  利用者に知らせ、モデルへ `[akari] 直前の応答は長さの上限で途中で切れました。繰り返さずに、切れたところから続けてください` を渡して続ける。
+- 続きを頼むのは**2回まで**。それでも切れたら `run-end: truncated` で終わる（答えは途中まで、と表示する）。
+  CLI では終了コード5（途中で止まった。ステップ上限・ループと同じ）。
+- 上限で切れて道具の引数が壊れていたら（JSON として読めない）、その理由（上限で切れた。編集を小さく分けるか短く）を添えて返す。
 
 ## 任意のツール群: git 書き込み（既定で無効）
 
@@ -420,7 +446,7 @@ type GitAction = {
 
 1. 役割と制約（ツールの使い方、作業フォルダの外は触れないこと、推測で埋めないこと）
 2. 環境情報（OS、シェル、作業フォルダ、gitリポジトリか、現在のブランチ）
-3. 作業フォルダに `AGENTS.md` / `CLAUDE.md` / `AKARI.md` があればその内容（合計32KBまで）
+3. 作業フォルダに `AGENTS.md` / `CLAUDE.md` / `AKARI.md` があればその内容（合計32KBまで。UTF-8 のバイトで数え、文字の途中では切らない）
 4. プロジェクトの指示（`06-work-and-code.md`）
 5. 会話ごとの指示
 6. 道具の使い分け:

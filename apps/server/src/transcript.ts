@@ -209,6 +209,7 @@ function describeStatus(status: string, reason: string | null): string {
     const why: Record<string, string> = {
       loop: '同じ操作の繰り返し',
       'context-full': '文脈に入りきらない',
+      truncated: '応答が長さの上限で切れたまま',
       error: 'エラー',
       denied: '拒否',
     };

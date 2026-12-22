@@ -12,12 +12,14 @@ import {
 } from './walk.js';
 import {
   denied,
+  dropNulls,
   type PathUse,
   type ToolContext,
   type ToolResult,
   type ToolSpec,
   type ToolPreview,
 } from './types.js';
+import { isSecretName } from './workspace.js';
 
 /**
  * ファイル系のツール。すべて Workspace.resolve を通してから触る。
@@ -31,16 +33,6 @@ function parse<S extends z.ZodTypeAny>(schema: S, args: unknown): z.output<S> | 
     .map((i) => `${i.path.join('.') || '(引数)'}: ${i.message}`)
     .join(' / ');
   return denied(`引数が正しくありません: ${detail}`, 'invalid');
-}
-
-/**
- * 値が null の引数は「指定なし」として落とす。小さいモデルは省略の代わりに
- * `"limit": null` と書き、それを弾くと無駄な1手になる（gemma-4-e4b、2026-10-28）。
- * 必須の引数が null なら、落とした結果「ありません」として弾かれる。
- */
-function dropNulls(args: unknown): unknown {
-  if (typeof args !== 'object' || args === null || Array.isArray(args)) return args;
-  return Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null));
 }
 
 /**
@@ -71,7 +63,8 @@ const isResult = (v: unknown): v is ToolResult =>
  */
 function splitLines(text: string): string[] {
   if (text === '') return [];
-  return (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
+  // CRLF の行末の \r は落とす（モデルに見せると、oldText に入れてしまい一致しなくなる）
+  return text.replace(/\r?\n$/, '').split(/\r?\n/);
 }
 
 // ---------------- read_file ----------------
@@ -127,7 +120,9 @@ export const readFileTool: ToolSpec = {
     const notes: string[] = [];
     if (start > 0) notes.push(`${start} 行を飛ばしました`);
     if (shownTo < all.length)
-      notes.push(`${all.length - shownTo} 行が残っています（全 ${all.length} 行）`);
+      notes.push(
+        `${all.length - shownTo} 行が残っています（全 ${all.length} 行）。続きは offset: ${shownTo + 1} で読めます`,
+      );
     if (truncated) notes.push('長すぎるため中央を省略しました');
 
     return {
@@ -298,10 +293,19 @@ export const grepTool: ToolSpec = {
     const lines: string[] = [];
     let scanned = 0;
     let matched = 0;
+    let skippedSecrets = 0;
     for (const e of targets) {
       if (ctx.signal.aborted) break;
       if (lines.length >= a.maxMatches) break;
       if (e.size > 2_000_000) continue;
+      // 秘密のファイルは、read_file と同じ規則で読まない（grep から中身が漏れないように）
+      if (isSecretName(path.basename(e.relative))) {
+        const allowed = await ctx.workspace.resolve(e.relative, 'read');
+        if (!allowed.ok) {
+          skippedSecrets += 1;
+          continue;
+        }
+      }
       let buf: Buffer;
       try {
         buf = await fs.readFile(e.absolute);
@@ -322,11 +326,15 @@ export const grepTool: ToolSpec = {
       }
     }
 
+    const secretNote =
+      skippedSecrets > 0
+        ? `\n[鍵などが入りうるファイル ${skippedSecrets} 件は検索していません]`
+        : '';
     if (lines.length === 0) {
       return {
         ok: true,
         summary: `一致なし（${scanned} ファイルを検索）`,
-        content: `一致はありませんでした。検索したファイル: ${scanned}。パターン: ${a.pattern}`,
+        content: `一致はありませんでした。検索したファイル: ${scanned}。パターン: ${a.pattern}${secretNote}`,
       };
     }
     const { text } = truncateMiddle(lines.join('\n'), ctx.limits.toolOutputLimitBytes);
@@ -335,7 +343,7 @@ export const grepTool: ToolSpec = {
     return {
       ok: true,
       summary: `${matched} ファイルに ${lines.length} 件`,
-      content: text + capped,
+      content: text + capped + secretNote,
     };
   },
 };
@@ -408,7 +416,8 @@ const editArgs = z.object({
 export const editFileTool: ToolSpec = {
   name: 'edit_file',
   description:
-    'ファイルの一部を置き換える。oldText はちょうど1箇所に一致する必要がある。複数一致するなら前後を含めて一意にするか replaceAll を使う。',
+    'ファイルの一部を置き換える。oldText はちょうど1箇所に一致する必要がある。複数一致するなら前後を含めて一意にするか replaceAll を使う。' +
+    'read_file の行番号（「  12| 」の部分）は oldText・newText に含めない。',
   risk: 'write',
   pathsOf: (args) => strPath(args, 'write'),
   parameters: {
@@ -428,12 +437,9 @@ export const editFileTool: ToolSpec = {
     if (!r.ok || !r.exists) return undefined;
     const before = await fs.readFile(r.absolute, 'utf8').catch(() => null);
     if (before === null) return undefined;
-    const count = countOccurrences(before, a.data.oldText);
-    if (count === 0) return undefined;
-    const after = a.data.replaceAll
-      ? before.split(a.data.oldText).join(a.data.newText)
-      : before.replace(a.data.oldText, a.data.newText);
-    return { kind: 'diff', path: r.relative, before, after };
+    const e = applyEdit(before, a.data.oldText, a.data.newText, a.data.replaceAll);
+    if (e.count === 0 || (e.count > 1 && !a.data.replaceAll)) return undefined;
+    return { kind: 'diff', path: r.relative, before, after: e.after };
   },
   async run(args, ctx) {
     const a = parse(editArgs, args);
@@ -444,11 +450,14 @@ export const editFileTool: ToolSpec = {
     if (!r.exists) return denied(`ファイルがありません: ${a.path}`, 'not-found');
 
     const before = await fs.readFile(r.absolute, 'utf8');
-    const count = countOccurrences(before, a.oldText);
+    const { count, after } = applyEdit(before, a.oldText, a.newText, a.replaceAll);
 
     if (count === 0) {
+      const numbered = /^\s*\d+\|\s/m.test(a.oldText);
       return denied(
-        `${a.path} に oldText が見つかりません。read_file で現在の中身を確かめてください。`,
+        numbered
+          ? `${a.path} に oldText が見つかりません。oldText に read_file の行番号（「  12| 」の部分）が入っています。行番号を除いた中身だけを渡してください。`
+          : `${a.path} に oldText が見つかりません。read_file で現在の中身を確かめてください。`,
         'no-match',
       );
     }
@@ -459,9 +468,6 @@ export const editFileTool: ToolSpec = {
       );
     }
 
-    const after = a.replaceAll
-      ? before.split(a.oldText).join(a.newText)
-      : before.replace(a.oldText, a.newText);
     if (after === before) {
       return denied('置き換えても中身が変わりません。実行していません。', 'no-match');
     }
@@ -482,6 +488,32 @@ export const editFileTool: ToolSpec = {
     };
   },
 };
+
+/**
+ * 置き換えの本体。String.prototype.replace は newText の `$&` などを展開してしまうので使わない（文字どおり入れる）。
+ * ファイルが CRLF で、LF で渡された oldText が一致しないときは、改行を CRLF にそろえて照合し直す
+ * （ファイルの改行の形は保つ）。
+ */
+function applyEdit(
+  before: string,
+  oldText: string,
+  newText: string,
+  replaceAll: boolean,
+): { count: number; after: string } {
+  let from = oldText;
+  let to = newText;
+  let count = countOccurrences(before, from);
+  if (count === 0 && before.includes('\r\n') && from.includes('\n')) {
+    const crlf = (t: string) => t.replace(/\r?\n/g, '\r\n');
+    from = crlf(oldText);
+    to = crlf(newText);
+    count = countOccurrences(before, from);
+  }
+  if (count === 0) return { count, after: before };
+  if (replaceAll) return { count, after: before.split(from).join(to) };
+  const at = before.indexOf(from);
+  return { count, after: before.slice(0, at) + to + before.slice(at + from.length) };
+}
 
 // ---------------- delete_file ----------------
 

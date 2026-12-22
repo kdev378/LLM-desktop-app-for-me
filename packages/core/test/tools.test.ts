@@ -369,3 +369,88 @@ test('削除しないコマンドを削除と見なさない', () => {
     assert.equal(findDeleteCommand(cmd), null, cmd);
   }
 });
+
+// ---------------- 修正の確認（2026-12-22 の見直し） ----------------
+
+test("edit_file は newText の $& $$ $` $' $1 を展開せず、文字どおり書く（確かめる差分も同じ）", async () => {
+  const tricky = 'const a = "$&"; const b = "$$"; const c = "$`"; const d = "$\'"; const e = "$1";';
+  const c = await ctx({ 'a.ts': 'before\nTARGET\nafter\n' });
+  const args = { path: 'a.ts', oldText: 'TARGET', newText: tricky };
+  const pv = await c.tool('edit_file').preview!(args, c.make());
+  assert.equal(pv && pv.kind === 'diff' ? pv.after : null, `before\n${tricky}\nafter\n`);
+  const r = await c.tool('edit_file').run(args, c.make());
+  assert.equal(r.ok, true);
+  assert.equal(await fs.readFile(path.join(c.root, 'a.ts'), 'utf8'), `before\n${tricky}\nafter\n`);
+});
+
+test('edit_file は CRLF のファイルでも LF の oldText で置き換え、CRLF を保つ', async () => {
+  const c = await ctx({ 'w.txt': 'one\r\ntwo\r\nthree\r\n' });
+  const read = await c.tool('read_file').run({ path: 'w.txt' }, c.make());
+  assert.ok(!read.content.includes('\r'), 'read_file は行末の \\r を見せない');
+  const r = await c
+    .tool('edit_file')
+    .run({ path: 'w.txt', oldText: 'one\ntwo', newText: 'ONE\nTWO' }, c.make());
+  assert.equal(r.ok, true);
+  assert.equal(await fs.readFile(path.join(c.root, 'w.txt'), 'utf8'), 'ONE\r\nTWO\r\nthree\r\n');
+});
+
+test('edit_file に行番号付きの oldText を渡すと、行番号を外すよう具体的に言う', async () => {
+  const c = await ctx({ 'a.txt': 'one\ntwo\n' });
+  const r = await c
+    .tool('edit_file')
+    .run({ path: 'a.txt', oldText: '     1| one', newText: 'x' }, c.make());
+  assert.equal(r.ok, false);
+  assert.match(r.content, /行番号/);
+});
+
+test('grep は鍵が入りうるファイル（.env）の中身を返さない。普通のソースと見本は探す', async () => {
+  const c = await ctx({
+    '.env': 'API_KEY=sk-leak-me-123\n',
+    '.env.local': 'API_KEY=sk-leak-me-456\n',
+    '.env.example': 'API_KEY=sk-leak-me-sample\n',
+    'src/env.ts': 'export const API_KEY_NAME = "sk-leak-me-name";\n',
+  });
+  const r = await c.tool('grep').run({ pattern: 'sk-leak-me' }, c.make());
+  assert.ok(!r.content.includes('sk-leak-me-123'), '.env の中身が出ない');
+  assert.ok(!r.content.includes('sk-leak-me-456'), '.env.local の中身が出ない');
+  assert.match(r.content, /sk-leak-me-sample/, '見本は探す');
+  assert.match(r.content, /sk-leak-me-name/, 'env.ts は普通のソース');
+  assert.match(r.content, /2 件は検索していません/);
+});
+
+test('run_command の出力が長すぎても、先頭と末尾（エラーの本体）を残し、省いたと書く', async (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX のみ');
+  const c = await ctx();
+  const base = c.make();
+  const r = await c.tool('run_command').run(
+    {
+      command:
+        'echo HEAD-MARKER; i=0; while [ $i -lt 3000 ]; do echo "filler line $i ....................."; i=$((i+1)); done; echo TAIL-ERROR-MARKER >&1',
+    },
+    { ...base, limits: { ...DEFAULT_LIMITS, toolOutputLimitBytes: 4000 } },
+  );
+  assert.match(r.content, /HEAD-MARKER/);
+  assert.match(r.content, /TAIL-ERROR-MARKER/);
+  assert.match(r.content, /受け取っていません|省略/);
+});
+
+test('run_command は null の引数（cwd: null, timeoutMs: null）を「指定なし」として受け付ける', async (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX のみ');
+  const c = await ctx();
+  const r = await c
+    .tool('run_command')
+    .run({ command: 'echo hi', cwd: null, timeoutMs: null }, c.make());
+  assert.equal(r.ok, true);
+  assert.match(r.content, /hi/);
+});
+
+test('read_file は既定で400行まで。続きの読み方（offset）を添える', async () => {
+  const lines = Array.from({ length: 1000 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
+  const c = await ctx({ 'long.txt': lines });
+  const r = await c.tool('read_file').run({ path: 'long.txt' }, c.make());
+  assert.match(r.content, /  400\| line 400/);
+  assert.doesNotMatch(r.content, /line 401/);
+  assert.match(r.content, /600 行が残っています（全 1000 行）。続きは offset: 401 で読めます/);
+  const next = await c.tool('read_file').run({ path: 'long.txt', offset: 401 }, c.make());
+  assert.match(next.content, /  401\| line 401/);
+});

@@ -1,3 +1,4 @@
+import { dropNulls } from './types.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -35,7 +36,7 @@ export const requestSecretAccessTool: ToolSpec = {
     required: ['path', 'reason'],
   },
   async check(raw, ctx): Promise<ToolResult | null> {
-    const a = args.safeParse(raw);
+    const a = args.safeParse(dropNulls(raw));
     if (!a.success) {
       return denied(
         `引数が正しくありません: ${a.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(' / ')}`,
@@ -59,7 +60,7 @@ export const requestSecretAccessTool: ToolSpec = {
     return null;
   },
   async preview(raw) {
-    const a = args.safeParse(raw);
+    const a = args.safeParse(dropNulls(raw));
     if (!a.success) return undefined;
     return {
       kind: 'text',

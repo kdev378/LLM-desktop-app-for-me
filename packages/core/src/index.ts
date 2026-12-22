@@ -141,7 +141,7 @@ export {
   truncateMiddle,
   DEFAULT_IGNORE_DIRS,
 } from './tools/walk.js';
-export { commandScope, matchesDenied, findDeleteCommand } from './tools/command.js';
+export { commandScope, matchesDenied, findDeleteCommand, HeadTail } from './tools/command.js';
 export {
   ChangeJournal,
   pruneBackups,
@@ -236,6 +236,9 @@ export {
 } from './agent/setup.js';
 export {
   Session,
+  truncationGroups,
+  callFingerprint,
+  repeatCount,
   type SessionOptions,
   type SessionReconfig,
   type ContextUsage,
@@ -300,6 +303,7 @@ export {
 export {
   compact,
   compactionBudget,
+  answerTokens,
   DIGEST_ANSWER_TOKENS,
   type CompactRequest,
   type CompactResult,
@@ -318,6 +322,7 @@ export {
   loadInstructionFiles,
   extractPromptedCalls,
   formatPromptedResult,
+  sliceBytes,
   INSTRUCTION_FILES,
   type LoadedInstruction,
 } from './agent/prompt.js';

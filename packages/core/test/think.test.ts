@@ -33,18 +33,35 @@ test('think ブロックを本文から外す', () => {
 });
 
 test('タグが何文字で割れても壊れない', () => {
-  const input = '前置き<think>思考の中身</think>本題です。';
+  const input = '\n <think>思考の中身</think>本題です。';
   for (const size of [1, 2, 3, 5, 7, 11, 100]) {
     const r = feed(input, size);
-    assert.equal(r.body, '前置き本題です。', `chunk=${size}`);
+    assert.equal(r.body, '\n 本題です。', `chunk=${size}`);
     assert.equal(r.reasoning, '思考の中身', `chunk=${size}`);
   }
 });
 
-test('複数の think ブロックをすべて外す', () => {
-  const r = feed('a<think>1</think>b<think>2</think>c', 3);
-  assert.equal(r.body, 'abc');
+test('先頭に続けて来る複数の think ブロックをすべて外す', () => {
+  const r = feed('<think>1</think>\n<think>2</think>c', 3);
+  assert.equal(r.body, '\nc');
   assert.equal(r.reasoning, '12');
+});
+
+test('本文が始まった後の <think> は本文のまま（コードや説明の中の文字）', () => {
+  const inputs = [
+    'コード例:\nconst tag = "<think>";\nこれで終わり',
+    '`<think>` タグは思考を囲みます。</think> も同じ。',
+    '答えです。<think>これも本文</think>続き',
+    '前置き<thinking>考え</thinking>本題',
+  ];
+  for (const input of inputs) {
+    for (const size of [1, 2, 3, 7, 1000]) {
+      const r = feed(input, size);
+      assert.equal(r.body, input, `chunk=${size}: ${input}`);
+      assert.equal(r.reasoning, '');
+      assert.equal(r.unterminated, false);
+    }
+  }
 });
 
 test('<thinking> 表記も扱う', () => {
@@ -60,8 +77,8 @@ test('think が無ければ本文はそのまま', () => {
 });
 
 test('閉じタグが来ないまま終わったら、本文へ混ぜず思考として扱う', () => {
-  const r = feed('答える前に<think>途中で切れた', 4);
-  assert.equal(r.body, '答える前に');
+  const r = feed('<think>途中で切れた', 4);
+  assert.equal(r.body, '');
   assert.equal(r.reasoning, '途中で切れた');
   assert.equal(r.unterminated, true);
 });
@@ -98,17 +115,18 @@ test('タグが無ければ1文字も保留しない（ストリームを塊に�
   assert.deepEqual(s.flush(), { text: '', reasoning: '' });
 });
 
-test('タグの前半に見える末尾だけを保留する', () => {
+test('応答の先頭でタグの前半に見える間だけ保留する', () => {
   const s = new ThinkSplitter();
-  // '<' はタグの始まりかもしれないので保留する
-  assert.deepEqual(s.push('答えは<'), { text: '答えは', reasoning: '' });
-  // タグではなかったと分かった時点で流す
-  assert.deepEqual(s.push('2です'), { text: '<2です', reasoning: '' });
+  // 先頭の '<' はタグの始まりかもしれないので保留する
+  assert.deepEqual(s.push(' <'), { text: '', reasoning: '' });
+  // タグではなかったと分かった時点で流す。以後は保留しない
+  assert.deepEqual(s.push('2です'), { text: ' <2です', reasoning: '' });
+  assert.deepEqual(s.push('<'), { text: '<', reasoning: '' });
 });
 
-test('保留した末尾は次のチャンクで正しく判定される', () => {
+test('保留した先頭は次のチャンクで正しく判定される', () => {
   const s = new ThinkSplitter();
-  assert.deepEqual(s.push('本文<thi'), { text: '本文', reasoning: '' });
+  assert.deepEqual(s.push('<thi'), { text: '', reasoning: '' });
   const r = s.push('nk>考え</think>続き');
   assert.equal(r.reasoning, '考え');
   assert.equal(r.text, '続き');

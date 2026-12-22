@@ -1,3 +1,4 @@
+import { dropNulls } from '../tools/types.js';
 import { z } from 'zod';
 import type { WebSettings } from '../config/schema.js';
 import { denied, type ToolResult, type ToolSpec } from '../tools/types.js';
@@ -92,13 +93,13 @@ function searchTool(settings: WebSettings, provider: SearchProvider): ToolSpec {
         ? { required: true, scope: WEB_SEARCH_SCOPE }
         : { required: false, scope: null },
     async preview(raw) {
-      const a = searchArgs.safeParse(raw);
+      const a = searchArgs.safeParse(dropNulls(raw));
       return a.success
         ? { kind: 'text', text: `送る検索語: 「${a.data.query}」\n送り先: ${provider.label}` }
         : undefined;
     },
     async run(raw, ctx) {
-      const a = searchArgs.safeParse(raw);
+      const a = searchArgs.safeParse(dropNulls(raw));
       if (!a.success) return denied('query（検索語）が要ります。', 'invalid');
       const count = a.data.count ?? settings.search.count;
       let results: SearchResult[];
@@ -129,7 +130,7 @@ function fetchTool(settings: WebSettings, resolve: Resolver | undefined): ToolSp
     while (cache.size > CACHE_PAGES * 2) cache.delete(cache.keys().next().value!);
   };
   const hostFor = (raw: unknown): string | null => {
-    const a = fetchArgs.safeParse(raw);
+    const a = fetchArgs.safeParse(dropNulls(raw));
     if (!a.success) return null;
     try {
       return hostOf(new URL(a.data.url));
@@ -155,7 +156,7 @@ function fetchTool(settings: WebSettings, resolve: Resolver | undefined): ToolSp
       required: ['url'],
     },
     approval: (raw, { mode, refusedInRun }) => {
-      const a = fetchArgs.safeParse(raw);
+      const a = fetchArgs.safeParse(dropNulls(raw));
       // 前に取ったページの続きは、外へ出ないので聞かない
       if (a.success && cache.has(a.data.url)) return { required: false, scope: null };
       const host = hostFor(raw);
@@ -171,7 +172,7 @@ function fetchTool(settings: WebSettings, resolve: Resolver | undefined): ToolSp
     },
     // 形の検査だけ（名前解決はしない。承認の前に、名前を問い合わせるだけで外へ漏れうるため）
     async check(raw) {
-      const a = fetchArgs.safeParse(raw);
+      const a = fetchArgs.safeParse(dropNulls(raw));
       if (!a.success) return denied('url が要ります。', 'invalid');
       if (cache.has(a.data.url)) return null;
       let u: URL;
@@ -191,11 +192,11 @@ function fetchTool(settings: WebSettings, resolve: Resolver | undefined): ToolSp
       return null;
     },
     async preview(raw) {
-      const a = fetchArgs.safeParse(raw);
+      const a = fetchArgs.safeParse(dropNulls(raw));
       return a.success ? { kind: 'text', text: `取得する URL: ${a.data.url}` } : undefined;
     },
     async run(raw, ctx) {
-      const a = fetchArgs.safeParse(raw);
+      const a = fetchArgs.safeParse(dropNulls(raw));
       if (!a.success) return denied('url が要ります。', 'invalid');
       let page = cache.get(a.data.url);
       if (!page) {

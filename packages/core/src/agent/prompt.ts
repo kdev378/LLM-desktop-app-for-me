@@ -28,14 +28,26 @@ export async function loadInstructionFiles(workspaceRoot: string): Promise<Loade
     }
     const bytes = Buffer.byteLength(text);
     if (total + bytes > INSTRUCTION_LIMIT_BYTES) {
-      const room = INSTRUCTION_LIMIT_BYTES - total;
+      const note = '\n…（上限のため以降を省略）';
+      const room = INSTRUCTION_LIMIT_BYTES - total - Buffer.byteLength(note);
       if (room <= 0) break;
-      text = text.slice(0, room) + '\n…（上限のため以降を省略）';
+      // 上限はバイトで数える。文字数で切ると、日本語では最大3倍入ってしまう
+      text = sliceBytes(text, room) + note;
     }
     total += Buffer.byteLength(text);
     out.push({ name, bytes, text });
   }
   return out;
+}
+
+/** UTF-8 で maxBytes 以内に収まる先頭。文字の途中では切らない。 */
+export function sliceBytes(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  let end = maxBytes;
+  // 続きのバイト（10xxxxxx）の途中なら、文字の頭まで戻る
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString('utf8');
 }
 
 export type PromptContext = {
@@ -136,10 +148,24 @@ export type PromptedCall = { name: string; argumentsRaw: string; raw: string };
 export function extractPromptedCalls(text: string): { calls: PromptedCall[]; errors: string[] } {
   const calls: PromptedCall[] = [];
   const errors: string[] = [];
-  const re = /```akari-tool\s*\n([\s\S]*?)```/g;
+  const OPEN = /```akari-tool[ \t]*\r?\n/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const body = (m[1] ?? '').trim();
+  while ((m = OPEN.exec(text)) !== null) {
+    const start = m.index + m[0].length;
+    // JSON の中に ``` が入っていても（コードを書くファイルの中身など）途中で切らないよう、
+    // 括弧の対応を文字列の外だけで数えて、オブジェクトの終わりまでを取る
+    const end = jsonObjectEnd(text, start);
+    let body: string;
+    if (end !== null) {
+      body = text.slice(start, end).trim();
+      const fence = /^[ \t]*\r?\n?[ \t]*```/.exec(text.slice(end));
+      OPEN.lastIndex = end + (fence ? fence[0].length : 0);
+    } else {
+      // オブジェクトとして閉じていない。閉じのフェンスまでを、読めない理由の表示に使う
+      const close = text.indexOf('```', start);
+      body = text.slice(start, close === -1 ? undefined : close).trim();
+      OPEN.lastIndex = close === -1 ? text.length : close + 3;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(body);
@@ -159,6 +185,31 @@ export function extractPromptedCalls(text: string): { calls: PromptedCall[]; err
     });
   }
   return { calls, errors };
+}
+
+/**
+ * from から空白を飛ばして始まる JSON オブジェクトの、閉じ括弧の次の位置。
+ * 文字列の中の括弧と、エスケープを数えない。オブジェクトで始まらない・閉じないなら null。
+ */
+function jsonObjectEnd(text: string, from: number): number | null {
+  let i = from;
+  while (i < text.length && /\s/.test(text[i]!)) i++;
+  if (text[i] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  for (; i < text.length; i++) {
+    const c = text[i]!;
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return null;
 }
 
 /** ツール結果を代替方式で返すときの形。 */

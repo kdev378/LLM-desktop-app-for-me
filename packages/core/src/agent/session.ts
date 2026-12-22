@@ -110,8 +110,17 @@ export type SessionOptions = {
 
 /** 1回の応答で受け付けるツール呼び出しの上限。 */
 const MAX_CALLS_PER_STEP = 8;
-/** 同じツール・同じ引数がこの回数続いたらループとみなす。 */
-const LOOP_THRESHOLD = 3;
+/**
+ * 同じ呼び出しの繰り返し（docs/spec/05-agent.md「ループ検出」）。
+ * この回数目は実行せずに「繰り返しています」と結果で返し、次も同じなら止める。
+ * 1回目で止めると、小さいモデルが一度だけ読み直したときに作業ごと終わってしまう。
+ */
+const LOOP_WARN_AT = 3;
+/** 応答が長さの上限で切れて、道具の引数が壊れたときに添える一文。 */
+const CUT_OFF_HINT =
+  '応答が長さの上限で途中で切れたため、引数が壊れました。編集を小さく分けるか、書く内容を短くしてください。';
+/** 応答が長さの上限で切れたとき、続きを頼む回数（docs/spec/05-agent.md）。 */
+const MAX_LENGTH_CONTINUES = 2;
 /** 生成中の途中経過を保存する間隔（docs/spec/07-data.md）。 */
 const INFLIGHT_INTERVAL_MS = 1000;
 /**
@@ -160,7 +169,72 @@ const NO_WORKAROUND =
   '同じことを別の手段（コマンドなど）で行わないでください。必要なら、何をしたいかを利用者に説明して終えてください。';
 
 /** ツール呼び出しと、それがどう来たか。 */
-type PendingCall = ToolCallRequest & { origin: 'native' | 'prompted' };
+type PendingCall = ToolCallRequest & {
+  origin: 'native' | 'prompted';
+  /** 応答が長さの上限で切れていた（引数が壊れていたら、その理由を添える）。 */
+  cutOff?: boolean;
+};
+
+/**
+ * 送るときに切り詰めてよい道具の出力を、切る順に2組で返す: 古い手の出力、直前の手の出力。
+ * 直前の手の出力は、モデルがいま読んで次の手を決めるものなので最後の手段にする。
+ */
+export function truncationGroups(
+  entries: TranscriptEntry[],
+  covered: ReadonlySet<string>,
+): [TranscriptEntry[], TranscriptEntry[]] {
+  const lastAssistant = entries.findLastIndex((e) => e.role === 'assistant');
+  const tools = entries
+    .map((e, i) => ({ e, i }))
+    .filter(({ e }) => e.role === 'tool' && !covered.has(e.id));
+  return [
+    tools.filter(({ i }) => i < lastAssistant).map(({ e }) => e),
+    tools.filter(({ i }) => i > lastAssistant).map(({ e }) => e),
+  ];
+}
+
+/** 呼び出しを比べるための指紋。引数はキーを並べ替えて比べる（順序違いで見逃さない）。 */
+export function callFingerprint(name: string, argumentsRaw: string): string {
+  let args: string;
+  try {
+    args = stableStringify(JSON.parse(argumentsRaw.trim() === '' ? '{}' : argumentsRaw));
+  } catch {
+    args = argumentsRaw;
+  }
+  return `${name}:${args}`;
+}
+
+function stableStringify(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
+  if (v !== null && typeof v === 'object') {
+    const rec = v as Record<string, unknown>;
+    return `{${Object.keys(rec)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableStringify(rec[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v) ?? 'null';
+}
+
+/**
+ * 末尾の繰り返しの回数。同じ呼び出しの連続（A A A）と、2つの交互（A B A B A）を見る。
+ * 交互は「同じ組み合わせを何周目か」を、先頭の呼び出しの回数で数える。
+ */
+export function repeatCount(history: string[]): number {
+  const n = history.length;
+  if (n === 0) return 0;
+  const last = history[n - 1]!;
+  let same = 1;
+  while (same < n && history[n - 1 - same] === last) same++;
+  // 2つの交互: h[i] === h[i-2] かつ h[i] !== h[i-1] が続く長さ
+  let alt = 1;
+  if (n >= 2 && history[n - 2] !== last) {
+    alt = 2;
+    while (alt < n && history[n - 1 - alt] === history[n - 1 - alt + 2]) alt++;
+  }
+  const cycles = alt >= 3 ? Math.ceil(alt / 2) : 1;
+  return Math.max(same, cycles);
+}
 
 /**
  * 送る合間に変えてよい設定（docs/spec/17-interactive.md「1回の送信と、記録」）。
@@ -455,7 +529,8 @@ export class Session {
       };
     }
 
-    const recent: string[] = [];
+    const history: string[] = [];
+    let lengthContinues = 0;
     let endReason: RunEndReason = 'done';
     let endError: ProviderError | string | undefined;
 
@@ -593,7 +668,10 @@ export class Session {
           argumentsRaw: c.argumentsRaw,
           origin: 'prompted' as const,
         }));
+        if (finishReason === 'length' && extracted.errors.length > 0)
+          promptedErrors.push(CUT_OFF_HINT);
       }
+      if (finishReason === 'length') calls = calls.map((c) => ({ ...c, cutOff: true }));
 
       {
         const recordedCalls = calls.map(({ id, name, argumentsRaw, origin }) => ({
@@ -628,11 +706,41 @@ export class Session {
 
       if (calls.length === 0) {
         yield { type: 'step-end', step, ...(usage ? { usage } : {}) };
+        if (finishReason === 'length') {
+          // 長さの上限で切れた応答を「完了」にしない（docs/spec/05-agent.md「応答が途中で切れたとき」）
+          if (
+            lengthContinues < MAX_LENGTH_CONTINUES &&
+            step < this.opts.maxSteps &&
+            !this.aborted
+          ) {
+            lengthContinues++;
+            yield {
+              type: 'notice',
+              level: 'warn',
+              message: `応答が長さの上限で途中で切れました。続きを頼みます（${lengthContinues}/${MAX_LENGTH_CONTINUES} 回目）。`,
+            };
+            yield* this.addUser(
+              '[akari] 直前の応答は長さの上限で途中で切れました。繰り返さずに、切れたところから続けてください（道具を呼ぶつもりだったなら、道具を呼んでください）。',
+              'akari',
+            );
+            continue;
+          }
+          yield {
+            type: 'notice',
+            level: 'warn',
+            message:
+              '応答が長さの上限で切れたままです。答えは途中までです。思考を短くする（思考量を下げる）か、目的を分けてください。',
+          };
+          endReason = 'truncated';
+          break;
+        }
+        lengthContinues = 0;
         // 答え終わる前に追記が届いていれば、それを渡して続ける
         if (this.injected.length > 0 && !this.aborted && step < this.opts.maxSteps) continue;
         endReason = 'done';
         break;
       }
+      lengthContinues = 0;
 
       let dropped: PendingCall[] = [];
       if (calls.length > MAX_CALLS_PER_STEP) {
@@ -654,21 +762,34 @@ export class Session {
           break;
         }
 
-        const fingerprint = `${call.name}:${call.argumentsRaw}`;
-        recent.push(fingerprint);
-        if (recent.length > LOOP_THRESHOLD) recent.shift();
-        if (recent.length === LOOP_THRESHOLD && recent.every((f) => f === fingerprint)) {
+        history.push(callFingerprint(call.name, call.argumentsRaw));
+        if (history.length > 16) history.shift();
+        const repeats = repeatCount(history);
+        const shown = `${call.name} ${call.argumentsRaw.length > 200 ? `${call.argumentsRaw.slice(0, 200)}…` : call.argumentsRaw}`;
+        if (repeats > LOOP_WARN_AT) {
           yield {
             type: 'notice',
             level: 'warn',
             // 止めた呼び出しは画面に出ないので、ここで中身を見せる（出ないと回数が合わなく見える）
-            message:
-              `同じ呼び出しが ${LOOP_THRESHOLD} 回続いたため、${LOOP_THRESHOLD} 回目は実行せずに停止しました: ` +
-              `${call.name} ${call.argumentsRaw.length > 200 ? `${call.argumentsRaw.slice(0, 200)}…` : call.argumentsRaw}`,
+            message: `同じ呼び出しの繰り返しが続いたため、実行せずに停止しました: ${shown}`,
           };
           endReason = 'loop';
           abortRequested = true;
           break;
+        }
+        if (repeats === LOOP_WARN_AT) {
+          // 実行はしない。結果で伝えて、別の手を採る機会を1度だけ与える
+          const msg =
+            '同じ呼び出しを繰り返しているため、今回は実行していません（結果は前回と同じはずです）。' +
+            '別の方法を試すか、ここまでの結果で答えてください。次も同じ繰り返しなら停止します。';
+          yield {
+            type: 'notice',
+            level: 'warn',
+            message: `同じ呼び出しの繰り返しを検出しました。今回は実行せず、モデルに伝えます: ${shown}`,
+          };
+          yield { type: 'tool-result', callId: call.id, name: call.name, ok: false, summary: msg };
+          yield* this.pushToolResult(call, false, msg);
+          continue;
         }
 
         const outcome = yield* this.executeCall(call, journal);
@@ -727,7 +848,9 @@ export class Session {
     try {
       args = call.argumentsRaw.trim() === '' ? {} : JSON.parse(call.argumentsRaw);
     } catch {
-      const msg = `引数がJSONとして読めません: ${call.argumentsRaw.slice(0, 200)}`;
+      const msg =
+        `引数がJSONとして読めません: ${call.argumentsRaw.slice(0, 200)}` +
+        (call.cutOff ? `\n${CUT_OFF_HINT}` : '');
       yield { type: 'tool-result', callId: call.id, name: call.name, ok: false, summary: msg };
       yield* this.pushToolResult(call, false, msg);
       return 'ok';
@@ -1155,20 +1278,22 @@ export class Session {
       }
 
       // それでも多いなら、送るときだけ大きい道具の出力から切り詰める（生の記録は変えない）。
-      // 段階的に短くし、閾値を下回ったところで止める
+      // 段階的に短くし、閾値を下回ったところで止める。
+      // 古い手の出力を先に切り、直前の手の出力（モデルがいま読もうとしているもの）は最後の手段にする
       const cut = new Set<string>();
       let shortest = 0;
-      outer: for (const limit of TRUNCATE_STEPS) {
-        const big = this.entries
-          .filter((e) => e.role === 'tool' && !this.covered.has(e.id))
-          .filter((e) => e.text.length > limit && (this.truncated.get(e.id) ?? Infinity) > limit)
-          .sort((a, b) => b.text.length - a.text.length);
-        for (const e of big) {
-          this.truncated.set(e.id, limit);
-          cut.add(e.id);
-          shortest = limit;
-          req = this.buildRequest(base);
-          if (!over(req)) break outer;
+      outer: for (const group of truncationGroups(this.entries, this.covered)) {
+        for (const limit of TRUNCATE_STEPS) {
+          const big = group
+            .filter((e) => e.text.length > limit && (this.truncated.get(e.id) ?? Infinity) > limit)
+            .sort((a, b) => b.text.length - a.text.length);
+          for (const e of big) {
+            this.truncated.set(e.id, limit);
+            cut.add(e.id);
+            shortest = limit;
+            req = this.buildRequest(base);
+            if (!over(req)) break outer;
+          }
         }
       }
       if (cut.size > 0) {

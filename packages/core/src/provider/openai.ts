@@ -67,6 +67,8 @@ class OpenAiCompatibleProvider implements Provider {
   private readonly log?: Logger;
   private readonly doFetch: typeof fetch;
   private readonly listTimeoutMs: number;
+  /** この接続先が理解しなかった任意パラメータ。 */
+  private readonly dropped = new Set<OptionalParam>();
 
   constructor(endpoint: ResolvedEndpoint, opts: ProviderOptions) {
     this.listTimeoutMs = opts.listTimeoutMs ?? LIST_TIMEOUT_MS;
@@ -224,7 +226,8 @@ class OpenAiCompatibleProvider implements Provider {
     req: ChatRequest,
     signal?: AbortSignal,
   ): AsyncGenerator<ChatEvent, void, void> {
-    const dropped = new Set<OptionalParam>();
+    // 一度断られた任意パラメータは、この接続先では以後送らない（毎回 400 → 送り直し → 知らせ、を繰り返さない）
+    const dropped = this.dropped;
     // 落とせる数だけ再送の機会がある（+1 が最初の1回）。
     for (let pass = 0; pass < OPTIONAL_PARAMS.length + 1; pass++) {
       const body = buildRequestBody(req, true, dropped);

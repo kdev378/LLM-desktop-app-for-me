@@ -371,3 +371,57 @@ test('利用者が止めたときは、モデル一覧でも「中断」と報�
   );
   assert.equal(err?.kind, 'aborted');
 });
+
+test('一度断られた任意パラメータは、同じ接続先では以後送らない（毎回の送り直しをしない）', async () => {
+  const s = await startFakeServer({
+    kind: 'rejectStreamOptions',
+    then: { kind: 'text', chunks: ['ok'] },
+  });
+  const p = createProvider(endpoint(s.url));
+  const first = await collect(p.chat(req));
+  assert.equal(first.filter((e) => e.type === 'notice').length, 1);
+  const second = await collect(p.chat(req));
+  assert.equal(second.filter((e) => e.type === 'notice').length, 0, '2回目は知らせない');
+  const chatReqs = s.requests.filter((r) => r.path.endsWith('/chat/completions'));
+  assert.equal(chatReqs.length, 3, '1回目は送り直しで2通、2回目は1通');
+  assert.equal((chatReqs[2]!.body as Record<string, unknown>).stream_options, undefined);
+  await s.close();
+});
+
+test('判定では温度を送らず、思考を切るよう頼む', async () => {
+  const s = await startFakeServer({ kind: 'text', chunks: ['呼びません'] });
+  await createProvider(endpoint(s.url)).probe('test-model');
+  const probe = s.requests.find((r) => r.path.endsWith('/chat/completions'))!;
+  const body = probe.body as Record<string, unknown>;
+  assert.equal(body.temperature, undefined);
+  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
+  await s.close();
+});
+
+test('判定がエラーで「判定できない」になったら、覚えずに次回また判定する', async () => {
+  const { resolveToolsMode } = await import('../dist/index.js');
+  const provider = {
+    endpointId: 'ep',
+    async listModels() {
+      return [{ id: 'm' }];
+    },
+    async probe() {
+      return {
+        reachable: true,
+        models: [],
+        contextTokens: null,
+        tools: 'none',
+        usageReported: false,
+        streamsToolCalls: false,
+        testedModel: 'm',
+        notes: [],
+        error: { kind: 'server_error', message: '503', endpointId: 'ep' },
+      };
+    },
+  } as never;
+  const r = await resolveToolsMode(provider, { tools: 'auto', probedModel: null }, 'm');
+  assert.equal(r.mode, 'none');
+  assert.equal('capabilities' in r ? r.capabilities : undefined, undefined, '保存しない');
+  assert.equal('modelCapability' in r ? r.modelCapability : undefined, undefined);
+  assert.match(r.notes.join('\n'), /次回に判定し直します/);
+});

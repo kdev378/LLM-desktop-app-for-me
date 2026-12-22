@@ -10,9 +10,10 @@ import type {
 /**
  * 判定で許す応答の長さ。64 だと、考えてから答えるモデルが思考だけで使い切り、
  * 道具を呼ぶ前に終わっていた（OpenRouter の cohere/north-mini-code で実際に起きた）。
+ * 512 でも長く考えるモデルは足りないことがあるので、思考を切るよう頼んだうえで 1024 にする。
  * 判定はモデルごとに1回だけで結果を覚えるので、長めにしても毎回の負担にはならない。
  */
-const PROBE_MAX_TOKENS = 512;
+const PROBE_MAX_TOKENS = 1024;
 
 /**
  * 接続先の実力を調べる。仕様: docs/spec/02-provider.md
@@ -138,7 +139,9 @@ export async function probeEndpoint(
         ],
         tools: [PROBE_TOOL],
         maxTokens: PROBE_MAX_TOKENS,
-        temperature: 0,
+        // 温度は送らない（0 を断る推論モデルの API がある）。思考は切るよう頼む
+        // （理解しないサーバでは、送り直しのときに外れる）
+        reasoning: 'off',
       },
       signal,
     )) {
@@ -297,6 +300,19 @@ export async function resolveToolsMode(
       mode: 'none',
       probed: false,
       notes: [`${why}判定を試みましたが、接続先に到達できませんでした。`],
+    };
+  }
+
+  if (result.tools === 'none' && result.error) {
+    // 生成でエラーが出て判定できなかった（混雑・一時的な失敗・温度などの指定を断られた等）。
+    // 「判定できない」を覚えると、以後ずっと道具の説明を二重に送り続けるので、保存せず次回に判定し直す
+    return {
+      mode: 'none',
+      probed: true,
+      notes: [
+        `${why}、${model} で判定を試みましたが、エラーで判定できませんでした。結果は覚えず、次回に判定し直します。`,
+        ...result.notes,
+      ],
     };
   }
 

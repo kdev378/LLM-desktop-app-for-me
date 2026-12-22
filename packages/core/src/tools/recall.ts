@@ -1,3 +1,4 @@
+import { dropNulls } from './types.js';
 import { z } from 'zod';
 import { ulidTime } from '../util/ids.js';
 import type { TranscriptEntry } from '../agent/transcript.js';
@@ -126,7 +127,7 @@ export const recallSearchTool: ToolSpec = {
   },
   risk: 'read',
   async run(raw, ctx) {
-    const parsed = searchArgs.safeParse(raw);
+    const parsed = searchArgs.safeParse(dropNulls(raw));
     if (!parsed.success) {
       return { ok: false, summary: '引数が不正です', content: parsed.error.message };
     }
@@ -170,7 +171,7 @@ export const recallReadTool: ToolSpec = {
   },
   risk: 'read',
   async run(raw, ctx) {
-    const parsed = readArgs.safeParse(raw);
+    const parsed = readArgs.safeParse(dropNulls(raw));
     if (!parsed.success) {
       return { ok: false, summary: '引数が不正です', content: parsed.error.message };
     }

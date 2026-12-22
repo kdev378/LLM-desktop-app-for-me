@@ -114,5 +114,20 @@ export function buildApiMessages(
     pending = native.map((c) => ({ id: c.id, name: c.name }));
   }
   flush();
+  return mergeUserRuns(out);
+}
+
+/**
+ * 続いた利用者メッセージを1つにまとめる。代替方式で道具を2つ以上呼んだときや、空の応答を飛ばしたときに
+ * 利用者側が続けて並ぶ。利用者とモデルが交互でないと断る（または崩れる）テンプレートがあるため（Gemma 系など）。
+ */
+function mergeUserRuns(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const m of messages) {
+    const prev = out.at(-1);
+    if (m.role === 'user' && prev?.role === 'user') {
+      out[out.length - 1] = { ...prev, content: `${prev.content}\n\n${m.content}` };
+    } else out.push(m);
+  }
   return out;
 }

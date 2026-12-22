@@ -32,9 +32,12 @@ export type ApprovalDecision =
   | { kind: 'deny'; feedback?: string }
   | { kind: 'abort' };
 
-/** 'context-full' … 圧縮しても文脈に入りきらず止めた（16-context.md）。 */
+/**
+ * 'context-full' … 圧縮しても文脈に入りきらず止めた（16-context.md）。
+ * 'truncated' … 応答が長さの上限で切れ、続きを頼んでも切れたままだった（05-agent.md）。
+ */
 export type RunEndReason =
-  'done' | 'aborted' | 'max-steps' | 'error' | 'denied' | 'loop' | 'context-full';
+  'done' | 'aborted' | 'max-steps' | 'error' | 'denied' | 'loop' | 'context-full' | 'truncated';
 
 export type RunEvent =
   | {

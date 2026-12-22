@@ -122,7 +122,7 @@ export async function compact(req: CompactRequest): Promise<CompactResult> {
       digest = result.digest;
       if (result.unknownSources > 0) {
         notes.push(
-          `圧縮版の ${result.unknownSources} 項目が、存在しない ID を根拠に挙げていました。その項目の根拠は空にしています。`,
+          `圧縮版の ${result.unknownSources} 項目が、存在しない ID を根拠に挙げていました。その ID は根拠から外しています。`,
         );
       }
       if (result.bareItems > 0) {
@@ -168,6 +168,16 @@ async function digestChunk(
     let text = '';
     let reasoningChars = 0;
     let finish: FinishReason | null = null;
+    const room = answerRoom(req, messages);
+    if (room !== null && room < MIN_ANSWER_TOKENS) {
+      // 材料だけで文脈がほぼ埋まる。頼んでも断られるので、塊を分けてもらう
+      return {
+        ok: false,
+        reason: 'parse-failed',
+        detail: `まとめる材料が多く、圧縮版を書く余地（残り約 ${Math.max(0, room)} トークン）がありません`,
+        exhausted: true,
+      };
+    }
     const maxTokens = answerTokens(req, messages, grow);
     for await (const ev of req.provider.chat(
       {
@@ -220,15 +230,31 @@ async function digestChunk(
  * 応答の上限。要約の本文＋思考の枠（grow 倍）。文脈長が分かれば、ログを入れた残りまで。
  * 文脈長が分からなければ伸ばさない（送れない量を頼むと、サーバによっては断られるため）。
  */
-function answerTokens(req: CompactRequest, messages: ChatMessage[], grow: number): number {
+export function answerTokens(
+  req: Pick<CompactRequest, 'windowTokens' | 'reasoningTokens'>,
+  messages: ChatMessage[],
+  grow: number,
+): number {
   const want = DIGEST_ANSWER_TOKENS + req.reasoningTokens * grow;
-  if (req.windowTokens === null) return DIGEST_ANSWER_TOKENS + req.reasoningTokens;
-  // 概算は少なめに出ることがあるので、1割多めに見る
+  const room = answerRoom(req, messages);
+  if (room === null) return DIGEST_ANSWER_TOKENS + req.reasoningTokens;
+  // 残りを超えて頼まない（文脈長を超える上限を送ると、サーバに断られる）
+  return Math.max(MIN_ANSWER_TOKENS, Math.min(want, room));
+}
+
+/** 応答に回せる残り。文脈長が分からなければ null。概算は少なめに出ることがあるので、1割多めに見る。 */
+function answerRoom(
+  req: Pick<CompactRequest, 'windowTokens'>,
+  messages: ChatMessage[],
+): number | null {
+  if (req.windowTokens === null) return null;
   const chars = messages.reduce((n, m) => n + m.content.length, 0);
   const input = Math.ceil((chars / CHARS_PER_TOKEN) * 1.1);
-  const room = Math.floor(req.windowTokens * WINDOW_USE) - input;
-  return Math.max(DIGEST_ANSWER_TOKENS, Math.min(want, room));
+  return Math.floor(req.windowTokens * WINDOW_USE) - input;
 }
+
+/** 圧縮版を書くのに最低限要る応答の枠。これより狭ければ、塊を分けてもらう。 */
+const MIN_ANSWER_TOKENS = 512;
 
 /** 1回の呼び出しに入るように分ける。1単位が大きすぎても、単独で1回にする（中で切り詰める）。 */
 function chunkUnits(units: Unit[], budgetTokens: number, previous: Digest): Unit[][] {

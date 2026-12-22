@@ -39,6 +39,12 @@ export type SplitResult = { text: string; reasoning: string };
 export class ThinkSplitter {
   private buf = '';
   private closeTag: string | null = null;
+  /**
+   * 思考の開始タグを受け付けるか。応答の先頭（空白だけを挟む）と、思考ブロックの直後だけ。
+   * 本文が始まった後の `<think>` は、コードや説明の中の文字として扱う
+   * （どこでも受け付けると、HTML の話をしただけで以降の本文と道具の呼び出しが思考に吸い込まれて消える）。
+   */
+  private mayOpen = true;
 
   /** チャンクを渡し、確定した分だけを本文と思考に分けて返す。 */
   push(chunk: string): SplitResult {
@@ -48,23 +54,28 @@ export class ThinkSplitter {
 
     for (;;) {
       if (this.closeTag === null) {
-        const hit = firstIndexOfAny(
-          this.buf,
-          TAGS.map((t) => t.open),
-        );
-        if (hit === null) {
-          // 開始タグの前半に見える末尾だけ残す。それ以外はすぐ流す。
-          const keep = pendingLen(
-            this.buf,
-            TAGS.map((t) => t.open),
-          );
-          text += this.buf.slice(0, this.buf.length - keep);
-          this.buf = this.buf.slice(this.buf.length - keep);
+        if (!this.mayOpen) {
+          text += this.buf;
+          this.buf = '';
           return { text, reasoning };
         }
-        text += this.buf.slice(0, hit.index);
-        this.buf = this.buf.slice(hit.index + hit.value.length);
-        this.closeTag = TAGS.find((t) => t.open === hit.value)!.close;
+        const lead = this.buf.length - this.buf.trimStart().length;
+        const rest = this.buf.slice(lead);
+        // 空白だけ、またはタグの前半に見える間は決めずに待つ
+        if (
+          rest === '' ||
+          TAGS.some((t) => t.open.length > rest.length && t.open.startsWith(rest))
+        ) {
+          return { text, reasoning };
+        }
+        const tag = TAGS.find((t) => rest.startsWith(t.open));
+        if (!tag) {
+          this.mayOpen = false;
+          continue;
+        }
+        text += this.buf.slice(0, lead);
+        this.buf = rest.slice(tag.open.length);
+        this.closeTag = tag.close;
       } else {
         const at = this.buf.indexOf(this.closeTag);
         if (at === -1) {
@@ -76,6 +87,8 @@ export class ThinkSplitter {
         reasoning += this.buf.slice(0, at);
         this.buf = this.buf.slice(at + this.closeTag.length);
         this.closeTag = null;
+        // 続けてもう1つ思考ブロックが来ることがある（空白だけを挟む）
+        this.mayOpen = true;
       }
     }
   }
@@ -95,16 +108,4 @@ export class ThinkSplitter {
   get unterminated(): boolean {
     return this.closeTag !== null;
   }
-}
-
-function firstIndexOfAny(
-  haystack: string,
-  needles: readonly string[],
-): { index: number; value: string } | null {
-  let best: { index: number; value: string } | null = null;
-  for (const n of needles) {
-    const i = haystack.indexOf(n);
-    if (i !== -1 && (best === null || i < best.index)) best = { index: i, value: n };
-  }
-  return best;
 }

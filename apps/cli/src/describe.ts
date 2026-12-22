@@ -43,6 +43,7 @@ export function describeEnd(reason: string): string {
     denied: '拒否により停止',
     loop: '同じ操作の繰り返しを検出して停止',
     'context-full': '文脈に入りきらないため停止',
+    truncated: '応答が長さの上限で切れたまま停止',
   };
   return map[reason] ?? reason;
 }

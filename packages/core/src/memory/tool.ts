@@ -1,3 +1,4 @@
+import { dropNulls } from '../tools/types.js';
 import { z } from 'zod';
 import { truncateMiddle } from '../tools/walk.js';
 import { denied, type ToolSpec } from '../tools/types.js';
@@ -40,7 +41,7 @@ export function createMemorySearchTool(opts: {
       required: ['query'],
     },
     async run(raw, ctx) {
-      const a = args.safeParse(raw);
+      const a = args.safeParse(dropNulls(raw));
       if (!a.success) {
         return denied(
           `引数が正しくありません: ${a.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(' / ')}`,

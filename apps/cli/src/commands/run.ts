@@ -361,6 +361,12 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
         silent: ctx.json,
       });
     }
+    if (endReason === 'truncated') {
+      throw new ExitError(EXIT.maxSteps, '応答が長さの上限で切れたまま、途中で止めました。', {
+        hint: '--think を下げる（例: --think low）か、目的を分けてください。',
+        silent: ctx.json,
+      });
+    }
     if (endReason === 'error' || endReason === 'context-full')
       throw new ExitError(EXIT.runtime, '実行が失敗しました。', { silent: true });
   }

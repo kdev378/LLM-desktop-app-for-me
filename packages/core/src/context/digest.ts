@@ -61,7 +61,7 @@ export type ParseResult =
   | {
       ok: true;
       digest: Digest;
-      /** 存在しない ID を根拠に挙げていた項目の数（根拠は空にした）。 */
+      /** 存在しない ID を根拠に挙げていた項目の数（その ID は外した）。 */
       unknownSources: number;
       /** 根拠の無い文字列だけで書かれていた項目の数。 */
       bareItems: number;
@@ -77,8 +77,8 @@ const FENCE = /```akari-digest[ \t]*\r?\n([\s\S]*?)```/;
  * - 項目が文字列だけ（"残りを読む"）なら、根拠の無い項目として受け付ける。
  *   中身は推測なしに読めるし、根拠は空なので参照できるようには見えない。
  *   小さいモデル（Granite 8B）がこう書いて、全部を捨てていた（2026-10-27）
- * - sources に知らない ID があれば、その項目は残して sources を空にする
- *   （参照できないものを、参照できるように見せない）
+ * - sources に知らない ID があれば、その項目は残して知らない ID だけを外す
+ *   （参照できないものを、参照できるように見せない。正しい根拠は残す）
  */
 export function parseDigest(text: string, knownIds: ReadonlySet<string>): ParseResult {
   const m = FENCE.exec(text);
@@ -117,9 +117,10 @@ export function parseDigest(text: string, knownIds: ReadonlySet<string>): ParseR
       const sources = Array.isArray(it.sources)
         ? it.sources.filter((s): s is string => typeof s === 'string')
         : [];
-      const valid = sources.every((s) => knownIds.has(s));
-      if (!valid) unknownSources += 1;
-      digest[key].push({ text: it.text.trim(), sources: valid ? sources : [] });
+      // 知らない ID だけを外す（1つ書き違えただけで、正しい根拠まで捨てない）
+      const valid = sources.filter((s) => knownIds.has(s));
+      if (valid.length < sources.length) unknownSources += 1;
+      digest[key].push({ text: it.text.trim(), sources: valid });
     }
   }
   return { ok: true, digest, unknownSources, bareItems };

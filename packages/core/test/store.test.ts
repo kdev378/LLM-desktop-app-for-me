@@ -510,7 +510,8 @@ test('思考は送らない。失敗した応答は送らない。停止した�
   ]);
   assert.deepEqual(
     api.map((m) => `${m.role}:${m.content}`),
-    ['user:一', 'assistant:答え', 'user:二', 'user:三', 'assistant:途中ま'],
+    // 失敗した応答を外すと利用者が続くので、1つにまとめる（交互でないと断るテンプレートがある）
+    ['user:一', 'assistant:答え', 'user:二\n\n三', 'assistant:途中ま'],
   );
   assert.ok(!api.some((m) => m.content.includes('長い思考')));
 });
@@ -534,8 +535,8 @@ test('chat では失敗した往復を外し、エージェントでは外さな
   );
   assert.deepEqual(
     toApiMessages(thread).map((m) => m.content),
-    ['一', '答え', '二', '三'],
-    'エージェント: 頼んだことを消さない',
+    ['一', '答え', '二\n\n三'],
+    'エージェント: 頼んだことを消さない（続いた利用者は1つにまとめる）',
   );
 });
 
