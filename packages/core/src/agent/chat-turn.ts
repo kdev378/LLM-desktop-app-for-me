@@ -1,23 +1,27 @@
-import {
-  ulid,
-  type ChatEvent,
-  type ChatMessage,
-  type ConversationRecorder,
-  type FinishReason,
-  type Provider,
-  type ProviderError,
-  type ReasoningLevel,
-  type Usage,
-} from '@akari/core';
+import { ulid } from '../util/ids.js';
+import type {
+  ChatEvent,
+  ChatMessage,
+  FinishReason,
+  Provider,
+  ProviderError,
+  ReasoningLevel,
+  Usage,
+} from '../provider/types.js';
+import type { ConversationRecorder } from './recorder.js';
 
 /**
- * 道具なしの1往復。ヘッドレス（akari chat）と、対話画面の道具なしの会話
- * （docs/spec/17-interactive.md「作業フォルダにできない場所で起動したとき」）で共有する。
+ * 道具なしの1往復。ヘッドレス（akari chat）、対話画面の道具なしの会話
+ * （docs/spec/17-interactive.md「作業フォルダにできない場所で起動したとき」）、
+ * デスクトップの Chat 画面（docs/spec/04-chat.md）で共有する。
  * 画面には何も出さず、起きたことを順に返す。表示は呼び出し側が決める。
  *
  * messages には送る文脈を渡す。最後は利用者の発言であること。
  * 終わると応答を messages に足す（失敗して何も届かなければ足さない）。
  */
+
+const INFLIGHT_INTERVAL_MS = 500;
+const INFLIGHT_BYTES = 4096;
 
 export type ChatParams = {
   temperature: number;
@@ -69,10 +73,20 @@ export async function* chatTurn(
   // 1往復を1つの実行として記録する。終わり方を run と同じ形で残すため
   const turnId = ulid();
   const userText = messages.at(-1)?.content ?? '';
+  // 途中経過は 500ms ごと、または 4KB 増えるごとにまとめて保存する（04-chat.md「保存の頻度」）。
+  // 落ちても、その時点までの応答が残るように
   let lastInflightAt = Date.now();
+  let lastInflightLength = 0;
   const saveInflight = async () => {
-    if (!record || Date.now() - lastInflightAt < 1000) return;
+    if (!record) return;
+    const length = text.length + reasoning.length;
+    if (
+      Date.now() - lastInflightAt < INFLIGHT_INTERVAL_MS &&
+      length - lastInflightLength < INFLIGHT_BYTES
+    )
+      return;
     lastInflightAt = Date.now();
+    lastInflightLength = length;
     await record.save(() => record.recorder.inflight(turnId, { text, reasoning, step: 1 }));
   };
   if (record) {

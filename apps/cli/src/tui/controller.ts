@@ -28,7 +28,7 @@ import {
   windowTokensFor,
   type ToolScope,
 } from '../agent-setup.js';
-import { chatTurn, type ChatParams } from '../chat-turn.js';
+import { chatTurn, type ChatParams } from '@akari/core';
 import {
   createBlockFilter,
   describeContext,

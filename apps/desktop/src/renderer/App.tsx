@@ -1,0 +1,284 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  AppInfo,
+  ChatEvent,
+  ConversationSummary,
+  ConversationView,
+  RunState,
+  UiError,
+} from '../shared/api';
+import { akari } from './api';
+import { Banner, ChatView } from './ChatView';
+import { Sidebar, type Lamp } from './Sidebar';
+import { SidebarIcon } from './icons';
+import { isMac } from './format';
+
+/**
+ * 画面全体。持つのは「表示用の写し」だけで、正本はメインプロセスにある
+ * （docs/spec/01-architecture.md「状態の持ち主」）。
+ */
+export function App() {
+  const [info, setInfo] = useState<AppInfo | null>(null);
+  const [infoError, setInfoError] = useState<UiError | null>(null);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [view, setView] = useState<ConversationView | null>(null);
+  const [loadError, setLoadError] = useState<UiError | null>(null);
+  const [runs, setRuns] = useState<Record<string, RunState>>({});
+  const [notices, setNotices] = useState<Record<string, string[]>>({});
+  const [sendError, setSendError] = useState<UiError | null>(null);
+  const [sending, setSending] = useState(false);
+  const [lamp, setLamp] = useState<Lamp>('unknown');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [configNoticeOpen, setConfigNoticeOpen] = useState(true);
+
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selectedId;
+  // 生成中の表示の正本（画面に出す前の最新）。runs はこれを描画1回分ずつ写したもの
+  const pending = useRef<Record<string, RunState>>({});
+
+  const refreshInfo = useCallback(async () => {
+    const r = await akari.info();
+    if (r.ok) {
+      setInfo(r.value);
+      setInfoError(null);
+    } else setInfoError(r.error);
+  }, []);
+
+  const refreshList = useCallback(async () => {
+    const r = await akari.listConversations();
+    if (r.ok) {
+      setConversations(r.value);
+      setListError(null);
+    } else setListError(r.error.message);
+  }, []);
+
+  // 終わった生成。読み込みの返事が終わりの知らせより後に届いても、古い途中経過を戻さないため
+  const endedRuns = useRef(new Set<string>());
+  // 最後に頼んだ読み込みの番号。先に頼んだ読み込みの返事が後から届いたら捨てる
+  const loadSeq = useRef(0);
+
+  const loadView = useCallback(async (id: string) => {
+    const seq = ++loadSeq.current;
+    const r = await akari.openConversation(id);
+    if (selectedRef.current !== id || seq !== loadSeq.current) return;
+    if (r.ok) {
+      setView(r.value);
+      setLoadError(null);
+      // 再読み込みや切り替えで、走っている生成の途中経過を取り戻す
+      const run = r.value.run && !endedRuns.current.has(r.value.run.runId) ? r.value.run : null;
+      const next = { ...pending.current };
+      if (run) next[id] = run;
+      else delete next[id];
+      pending.current = next;
+      setRuns(next);
+    } else {
+      setView(null);
+      setLoadError(r.error);
+    }
+  }, []);
+
+  // ---- 生成の出来事。文字の追記は描画1回分ずつまとめて反映する ----
+  const frame = useRef<number | null>(null);
+  const flush = useCallback(() => {
+    frame.current = null;
+    setRuns({ ...pending.current });
+  }, []);
+  const schedule = useCallback(() => {
+    if (frame.current === null) frame.current = requestAnimationFrame(flush);
+  }, [flush]);
+
+  useEffect(() => {
+    const onEvent = (ev: ChatEvent) => {
+      const p = pending.current;
+      switch (ev.type) {
+        case 'started':
+          if (endedRuns.current.has(ev.run.runId)) return;
+          pending.current = { ...p, [ev.run.conversationId]: ev.run };
+          setNotices((n) => ({ ...n, [ev.run.conversationId]: [] }));
+          void refreshList();
+          schedule();
+          break;
+        case 'phase':
+        case 'text':
+        case 'reasoning': {
+          const run = p[ev.conversationId];
+          if (!run || run.runId !== ev.runId) return;
+          const next: RunState =
+            ev.type === 'phase'
+              ? { ...run, phase: ev.phase }
+              : ev.type === 'text'
+                ? { ...run, text: run.text + ev.text }
+                : { ...run, reasoning: run.reasoning + ev.text };
+          pending.current = { ...p, [ev.conversationId]: next };
+          schedule();
+          break;
+        }
+        case 'notice':
+          setNotices((n) => ({
+            ...n,
+            [ev.conversationId]: [...(n[ev.conversationId] ?? []), ev.message],
+          }));
+          break;
+        case 'ended': {
+          endedRuns.current.add(ev.runId);
+          const rest = { ...p };
+          delete rest[ev.conversationId];
+          pending.current = rest;
+          if (ev.reason === 'done') setLamp('ok');
+          else if (ev.reason === 'error' && !ev.reachable) setLamp('down');
+          void refreshList();
+          void refreshInfo();
+          if (selectedRef.current === ev.conversationId) {
+            // 保存された正本で表示し直してから、生成中の表示を外す（ちらつかせない）
+            void loadView(ev.conversationId).then(flush);
+          } else flush();
+          break;
+        }
+      }
+    };
+    return akari.onChatEvent(onEvent);
+  }, [flush, loadView, refreshInfo, refreshList, schedule]);
+
+  useEffect(() => {
+    void refreshInfo();
+    void refreshList();
+  }, [refreshInfo, refreshList]);
+
+  // ---- 見た目の設定（テーマ・密度・文字の大きさ） ----
+  useEffect(() => {
+    const root = document.documentElement;
+    const theme = info?.ui.theme ?? 'system';
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      root.dataset.theme = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
+    };
+    apply();
+    root.dataset.density = info?.ui.density ?? 'comfortable';
+    root.style.setProperty('--font-scale', String(info?.ui.fontScale ?? 1));
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [info]);
+
+  const select = useCallback(
+    (id: string | null) => {
+      setSelectedId(id);
+      selectedRef.current = id;
+      setSendError(null);
+      setLoadError(null);
+      setView(null);
+      if (id !== null) void loadView(id);
+    },
+    [loadView],
+  );
+
+  const send = useCallback(
+    async (text: string): Promise<boolean> => {
+      setSending(true);
+      setSendError(null);
+      const r = await akari.send({ conversationId: selectedRef.current, text });
+      setSending(false);
+      if (!r.ok) {
+        setSendError(r.error);
+        return false;
+      }
+      if (selectedRef.current === null) {
+        setSelectedId(r.value.conversationId);
+        selectedRef.current = r.value.conversationId;
+        void loadView(r.value.conversationId);
+      }
+      return true;
+    },
+    [loadView],
+  );
+
+  const currentRun = selectedId !== null ? (runs[selectedId] ?? null) : null;
+  const stop = useCallback(() => {
+    if (currentRun) void akari.stop(currentRun.runId);
+  }, [currentRun]);
+
+  // ---- キーボード（docs/spec/08-ui.md「キーボード」） ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = isMac ? e.metaKey : e.ctrlKey;
+      if (e.key === 'Escape' && currentRun) {
+        e.preventDefault();
+        stop();
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        select(null);
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setSidebarOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [currentRun, select, stop]);
+
+  const configProblems = info?.configProblems ?? [];
+
+  return (
+    <div className={`app ${sidebarOpen ? '' : 'sidebar-closed'}`}>
+      {sidebarOpen ? (
+        <Sidebar
+          conversations={conversations}
+          listError={listError}
+          selectedId={selectedId}
+          info={info}
+          lamp={lamp}
+          onNew={() => select(null)}
+          onSelect={select}
+        />
+      ) : null}
+      <div className="main">
+        <button
+          type="button"
+          className="btn-ghost btn-icon sidebar-toggle"
+          aria-label={sidebarOpen ? 'サイドバーを閉じる' : 'サイドバーを開く'}
+          aria-expanded={sidebarOpen}
+          title={`${sidebarOpen ? 'サイドバーを閉じる' : 'サイドバーを開く'}（${isMac ? '⌘' : 'Ctrl+'}B）`}
+          onClick={() => setSidebarOpen((o) => !o)}
+        >
+          <SidebarIcon />
+        </button>
+        {infoError ? (
+          <div className="app-banner">
+            <Banner kind="error" error={infoError} />
+          </div>
+        ) : null}
+        {configProblems.length > 0 && configNoticeOpen ? (
+          <div className="app-banner">
+            <Banner
+              kind="warn"
+              error={{
+                message: `設定に問題があります（${configProblems.length}件）。問題のある項目は既定の値で動いています。`,
+                detail: configProblems.join('\n'),
+              }}
+            />
+            <button
+              type="button"
+              className="btn-ghost btn-small"
+              onClick={() => setConfigNoticeOpen(false)}
+            >
+              閉じる
+            </button>
+          </div>
+        ) : null}
+        <ChatView
+          conversationId={selectedId}
+          view={view}
+          loadError={loadError}
+          run={currentRun}
+          notices={selectedId !== null ? (notices[selectedId] ?? []) : []}
+          sendError={sendError}
+          endpointProblem={info?.endpointProblem ?? null}
+          sending={sending}
+          onSend={send}
+          onStop={stop}
+        />
+      </div>
+    </div>
+  );
+}

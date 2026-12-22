@@ -16,7 +16,7 @@ import {
 import { c, out, write, note, isInteractive, formatDuration } from '../term.js';
 import { ExitError, EXIT } from '../exit.js';
 import { chooseConversation, safeSaver, type ConversationChoice } from '../conversation.js';
-import { chatTurn, type ChatParams, type ChatRecord } from '../chat-turn.js';
+import { chatTurn, type ChatParams, type ChatRecord } from '@akari/core';
 
 export type ChatOptions = GlobalOptions & {
   prompt?: string;

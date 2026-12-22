@@ -1,0 +1,158 @@
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { _electron, type ElectronApplication, type Page } from 'playwright-core';
+import { configSchema, saveConfig } from '@akari/core';
+
+/**
+ * デスクトップを実際に起動して確かめるための道具。
+ * - 偽の OpenAI 互換サーバ（送った文で振る舞いを変える）
+ * - 置き場（AKARI_HOME）を一時フォルダにした起動
+ *
+ * Linux で画面が無いときは xvfb-run の下で動かす（testing.md）。
+ */
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const APP_DIR = path.resolve(here, '../..');
+const require = createRequire(import.meta.url);
+const ELECTRON = require('electron') as unknown as string;
+
+export type FakeServer = { url: string; requests: number; close: () => Promise<void> };
+
+type Plan = { chunks: string[]; delayMs: number; reasoning?: string[] };
+
+function planFor(userText: string): Plan {
+  if (userText.includes('SLOW')) {
+    return {
+      chunks: Array.from({ length: 400 }, (_, i) => `段落${i + 1}の文。`),
+      delayMs: 50,
+    };
+  }
+  if (userText.includes('XSS')) {
+    return {
+      chunks: [
+        '危ない文字列の見本です。\n\n',
+        '<script>window.__pwned = 1</script>\n\n',
+        '文中の <img src="x" onerror="window.__pwned = 2"> も。\n\n',
+        '[押すと危ないリンク](javascript:window.__pwned=3) と ',
+        '[普通のリンク](https://example.com/page)\n\n',
+        '![外の画像](https://example.com/track.png)\n\n',
+        '```ts\nconst answer: number = 42; // 答え\n```\n',
+      ],
+      delayMs: 5,
+    };
+  }
+  if (userText.includes('THINK')) {
+    return { reasoning: ['まず考えます。', 'よし。'], chunks: ['考えた結果です。'], delayMs: 5 };
+  }
+  return { chunks: ['こんにちは。', '**Akari** です。', '\n\n- 一つ目\n- 二つ目\n'], delayMs: 10 };
+}
+
+export async function startFakeServer(): Promise<FakeServer> {
+  const state = { requests: 0 };
+  const server = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'fake-model', object: 'model' }] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      state.requests++;
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', async () => {
+        const parsed = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
+        const last = [...parsed.messages].reverse().find((m) => m.role === 'user');
+        const plan = planFor(last?.content ?? '');
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        let closed = false;
+        res.on('close', () => (closed = true));
+        const send = (delta: Record<string, unknown>, finish: string | null = null) =>
+          res.write(
+            `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: 'fake-model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`,
+          );
+        for (const r of plan.reasoning ?? []) {
+          if (closed) return;
+          send({ reasoning_content: r });
+          await sleep(plan.delayMs);
+        }
+        for (const c of plan.chunks) {
+          if (closed) return;
+          send({ content: c });
+          await sleep(plan.delayMs);
+        }
+        send({}, 'stop');
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    get requests() {
+      return state.requests;
+    },
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+export async function makeHome(endpoint: { baseUrl: string; defaultModel?: string } | null) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'akari-desktop-'));
+  const config = configSchema.parse(
+    endpoint
+      ? {
+          endpoints: [
+            {
+              id: 'ep_fake',
+              name: '試験サーバ',
+              baseUrl: endpoint.baseUrl,
+              defaultModel: endpoint.defaultModel ?? null,
+              timeoutMs: 5000,
+            },
+          ],
+          activeEndpointId: 'ep_fake',
+        }
+      : {},
+  );
+  await saveConfig(config, home);
+  return home;
+}
+
+export async function launch(home: string): Promise<{ app: ElectronApplication; page: Page }> {
+  const args = [APP_DIR];
+  // root で動かす試験の環境では、Chromium の OS 側の閉じ込めが使えない。
+  // 画面側の閉じ込め（Node が無いこと・橋が細いこと）は、この指定に関係なく効いている
+  if (process.getuid?.() === 0) args.unshift('--no-sandbox');
+  const app = await _electron.launch({
+    executablePath: ELECTRON,
+    args,
+    env: { ...process.env, AKARI_HOME: home } as Record<string, string>,
+    timeout: 30_000,
+  });
+  const page = await app.firstWindow();
+  await page.waitForSelector('.composer textarea');
+  return { app, page };
+}
+
+export async function sendMessage(page: Page, text: string): Promise<void> {
+  const box = page.locator('.composer textarea');
+  await box.fill(text);
+  await box.press('Enter');
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}

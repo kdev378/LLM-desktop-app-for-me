@@ -1,0 +1,335 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {
+  launch,
+  makeHome,
+  sendMessage,
+  sleep,
+  startFakeServer,
+  type FakeServer,
+} from './harness.ts';
+
+/**
+ * デスクトップを実際に起動して確かめる（docs/spec/11-roadmap.md P7 の「検証すること」）。
+ * Linux で画面が無い環境では xvfb-run の下で動かす: xvfb-run -a pnpm --filter @akari/desktop test:e2e
+ */
+
+const servers: FakeServer[] = [];
+after(async () => {
+  for (const s of servers) await s.close();
+});
+
+async function server(): Promise<FakeServer> {
+  const s = await startFakeServer();
+  servers.push(s);
+  return s;
+}
+
+const SHOTS = process.env.AKARI_DESKTOP_SHOTS;
+async function shot(page: import('playwright-core').Page, name: string) {
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+}
+
+test('画面から require・Node・外部URLへ届かない。橋は決めた関数だけ', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  const { app, page } = await launch(home);
+  try {
+    const probe = await page.evaluate(async () => {
+      const w = window as unknown as Record<string, unknown>;
+      const out: Record<string, unknown> = {
+        require: typeof w.require,
+        process: typeof w.process,
+        module: typeof w.module,
+        buffer: typeof w.Buffer,
+        akariKeys: Object.keys(window.akari).sort(),
+        ipcRenderer: 'ipcRenderer' in (window.akari as object),
+        url: location.href,
+      };
+      try {
+        await fetch('https://example.com/');
+        out.fetchExternal = 'reached';
+      } catch (err) {
+        out.fetchExternal = `blocked: ${(err as Error).name}`;
+      }
+      try {
+        await fetch('http://127.0.0.1:9/');
+        out.fetchLocal = 'reached';
+      } catch (err) {
+        out.fetchLocal = `blocked: ${(err as Error).name}`;
+      }
+      out.windowOpen = window.open('https://example.com/') === null ? 'denied' : 'opened';
+      const js = await window.akari.openExternal('javascript:alert(1)');
+      const file = await window.akari.openExternal('file:///etc/passwd');
+      out.openExternalJs = js.ok;
+      out.openExternalFile = file.ok;
+      return out;
+    });
+    assert.equal(probe.require, 'undefined');
+    assert.equal(probe.process, 'undefined');
+    assert.equal(probe.module, 'undefined');
+    assert.equal(probe.buffer, 'undefined');
+    assert.equal(probe.ipcRenderer, false);
+    assert.deepEqual(probe.akariKeys, [
+      'copyText',
+      'info',
+      'listConversations',
+      'onChatEvent',
+      'openConversation',
+      'openExternal',
+      'send',
+      'stop',
+    ]);
+    assert.match(String(probe.fetchExternal), /^blocked/);
+    assert.match(String(probe.fetchLocal), /^blocked/);
+    assert.equal(probe.windowOpen, 'denied');
+    assert.equal(probe.openExternalJs, false);
+    assert.equal(probe.openExternalFile, false);
+    assert.equal(probe.url, 'akari://app/index.html');
+
+    // 画面の移動を試みても、元の画面のまま
+    await page.evaluate(() => {
+      location.href = 'https://example.com/';
+    });
+    await sleep(500);
+    assert.equal(page.url(), 'akari://app/index.html');
+
+    // 配る場所の外のファイルは読めない
+    const traversal = await page.evaluate(async () => {
+      const res = await fetch('akari://app/%2e%2e/main/index.js').catch(() => null);
+      return res ? res.status : 'error';
+    });
+    assert.ok(traversal === 404 || traversal === 'error', String(traversal));
+  } finally {
+    await app.close();
+  }
+});
+
+test('送ると応答が少しずつ表示され、保存される。開き直しても残る', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  let { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'やあ');
+    await page.locator('.msg-assistant .md', { hasText: 'Akari です' }).waitFor();
+    await page.locator('.msg-meta', { hasText: 'fake-model' }).waitFor();
+    // 太字・箇条書きが Markdown として描かれる
+    assert.equal(await page.locator('.msg-assistant strong', { hasText: 'Akari' }).count(), 1);
+    assert.equal(await page.locator('.msg-assistant li').count(), 2);
+    // 一覧に出て、題は最初の発言
+    await page.locator('.convitem', { hasText: 'やあ' }).waitFor();
+    // 入力欄は空に戻る
+    assert.equal(await page.locator('.composer textarea').inputValue(), '');
+    // 接続先のランプが「応答あり」
+    await page.locator('.lamp-ok').waitFor();
+    await shot(page, 'chat');
+  } finally {
+    await app.close();
+  }
+  ({ app, page } = await launch(home));
+  try {
+    await page.locator('.convitem', { hasText: 'やあ' }).click();
+    await page.locator('.msg-assistant .md', { hasText: 'Akari です' }).waitFor();
+    assert.equal(await page.locator('.msg-user').count(), 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('モデルの出力に <script> や onerror があっても実行されず、文字として見える', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url, defaultModel: 'fake-model' });
+  const { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'XSS を見せて');
+    await page.locator('.msg-meta', { hasText: 'fake-model' }).waitFor();
+    const result = await page.evaluate(() => {
+      const msg = document.querySelector('.msg-assistant');
+      return {
+        pwned: (window as unknown as { __pwned?: number }).__pwned ?? null,
+        scripts: msg?.querySelectorAll('script').length ?? -1,
+        imgs: msg?.querySelectorAll('img').length ?? -1,
+        anchors: [...(msg?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href')),
+        text: msg?.textContent ?? '',
+        highlighted: msg?.querySelectorAll('.hljs-keyword').length ?? 0,
+      };
+    });
+    assert.equal(result.pwned, null);
+    assert.equal(result.scripts, 0);
+    assert.equal(result.imgs, 0);
+    assert.ok(result.text.includes('<script>window.__pwned = 1</script>'), result.text);
+    assert.ok(result.text.includes('onerror'), result.text);
+    // javascript: のリンクは a にならない。普通のリンクと画像（読み込まない）だけが a になる
+    assert.deepEqual(result.anchors.sort(), [
+      'https://example.com/page',
+      'https://example.com/track.png',
+    ]);
+    // コードは色付けされる
+    assert.ok(result.highlighted > 0);
+    // 危ないリンクを押しても何も起きない
+    await page.locator('.md-badlink', { hasText: '押すと危ないリンク' }).click();
+    await sleep(200);
+    assert.equal(
+      await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned ?? null),
+      null,
+    );
+    await shot(page, 'xss');
+  } finally {
+    await app.close();
+  }
+});
+
+test('停止すると、それまでの応答を「途中で停止しました」の印つきで残す', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  const { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'SLOW で');
+    await page.locator('.msg-live .md', { hasText: '段落3の文' }).waitFor();
+    // 生成中は送信の代わりに停止が出る
+    await page.locator('.composer button', { hasText: '停止' }).waitFor();
+    await shot(page, 'streaming');
+    await page.keyboard.press('Escape');
+    await page.locator('.endmark', { hasText: '途中で停止しました' }).waitFor();
+    const text = await page.locator('.msg-assistant .md').last().innerText();
+    assert.ok(text.includes('段落1の文'), text);
+    assert.ok(!text.includes('段落400の文'), '最後まで流れていない');
+    await page.locator('.composer button', { hasText: '送信' }).waitFor();
+  } finally {
+    await app.close();
+  }
+});
+
+test('生成中にアプリを強制終了しても、それまでの応答が残る', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  let { app, page } = await launch(home);
+  await sendMessage(page, 'SLOW で長く');
+  await page.locator('.msg-live .md', { hasText: '段落20の文' }).waitFor();
+  // 途中経過は 500ms ごとに保存される。保存の後まで待ってから落とす
+  await sleep(1200);
+  const seen = await page.locator('.msg-live .md').innerText();
+  app.process().kill('SIGKILL');
+  await new Promise((r) => app.process().once('exit', r));
+
+  ({ app, page } = await launch(home));
+  try {
+    await page.locator('.convitem', { hasText: 'SLOW で長く' }).click();
+    await page
+      .locator('.endmark', { hasText: 'アプリが途中で終了したため、ここで止まっています' })
+      .waitFor();
+    const kept = await page.locator('.msg-assistant .md').last().innerText();
+    assert.ok(kept.includes('段落20の文'), kept);
+    // 落ちる直前に画面に出ていた分の大半が残っている（最後の保存から落ちるまでの分だけ欠けうる）
+    assert.ok(kept.length >= seen.length * 0.5, `kept ${kept.length} / seen ${seen.length}`);
+    await shot(page, 'recovered');
+  } finally {
+    await app.close();
+  }
+});
+
+test('変換中の Enter では送らない。Shift+Enter は改行', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  const { app, page } = await launch(home);
+  try {
+    const box = page.locator('.composer textarea');
+    await box.fill('にほんご');
+    // 変換の確定の Enter（isComposing / keyCode 229）を、入力欄へ直接送る
+    await box.evaluate((el) => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }),
+      );
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '日本語' }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, keyCode: 229 }));
+    });
+    await sleep(300);
+    assert.equal(srv.requests, 0);
+    assert.equal(await box.inputValue(), 'にほんご');
+    await box.press('Shift+Enter');
+    assert.equal(await box.inputValue(), 'にほんご\n');
+    assert.equal(srv.requests, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('接続先が無いときは理由を出し、送れなかった文は消さない', async () => {
+  const home = await makeHome(null);
+  const { app, page } = await launch(home);
+  try {
+    await page.locator('.banner-error', { hasText: '接続先が1つも登録されていません' }).waitFor();
+    await page.locator('.endpoint', { hasText: '未登録' }).waitFor();
+    await sendMessage(page, '届かない文');
+    await sleep(300);
+    assert.equal(await page.locator('.composer textarea').inputValue(), '届かない文');
+    assert.equal(await page.locator('.convitem').count(), 0);
+    await shot(page, 'no-endpoint');
+  } finally {
+    await app.close();
+  }
+  // 下書きは次に開いたときも残っている
+  const again = await launch(home);
+  try {
+    assert.equal(await again.page.locator('.composer textarea').inputValue(), '届かない文');
+  } finally {
+    await again.app.close();
+  }
+});
+
+test('接続先に届かないときは、失敗を消さずに残し、ランプを赤にする', async () => {
+  const home = await makeHome({ baseUrl: 'http://127.0.0.1:9/v1', defaultModel: 'm' });
+  const { app, page } = await launch(home);
+  try {
+    await sendMessage(page, '届く？');
+    await page.locator('.errorbox', { hasText: '応答に失敗しました' }).waitFor({ timeout: 20_000 });
+    await page.locator('.lamp-down').waitFor();
+    // 失敗も会話として保存される（自動で消えない）
+    const files = await fs.readdir(path.join(home, 'conversations'));
+    assert.ok(files.some((f) => f.endsWith('.messages.jsonl')));
+    await shot(page, 'unreachable');
+  } finally {
+    await app.close();
+  }
+});
+
+test('生成中に普通に閉じると、止めたことを記録してから終わる', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  let { app, page } = await launch(home);
+  await sendMessage(page, 'SLOW で閉じる');
+  await page.locator('.msg-live .md', { hasText: '段落5の文' }).waitFor();
+  await app.close();
+
+  ({ app, page } = await launch(home));
+  try {
+    await page.locator('.convitem', { hasText: 'SLOW で閉じる' }).click();
+    await page.locator('.endmark', { hasText: '途中で停止しました' }).waitFor();
+    assert.ok((await page.locator('.msg-assistant .md').last().innerText()).includes('段落5の文'));
+  } finally {
+    await app.close();
+  }
+});
+
+test('生成中に画面を再読み込みしても、生成は続き、途中から表示が戻る', async () => {
+  const srv = await server();
+  const home = await makeHome({ baseUrl: srv.url });
+  const { app, page } = await launch(home);
+  try {
+    await sendMessage(page, 'SLOW で再読み込み');
+    await page.locator('.msg-live .md', { hasText: '段落5の文' }).waitFor();
+    await page.reload();
+    await page.waitForSelector('.composer textarea');
+    await page.locator('.convitem', { hasText: 'SLOW で再読み込み' }).click();
+    // 再読み込みの前に出ていた分も含めて、続きが伸びていく
+    await page.locator('.msg-live .md', { hasText: '段落1の文' }).waitFor();
+    await page.locator('.msg-live .md', { hasText: '段落60の文' }).waitFor();
+    await page.locator('.composer button', { hasText: '停止' }).click();
+    await page.locator('.endmark', { hasText: '途中で停止しました' }).waitFor();
+  } finally {
+    await app.close();
+  }
+});

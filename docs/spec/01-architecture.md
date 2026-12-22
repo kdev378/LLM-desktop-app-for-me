@@ -31,9 +31,10 @@ CLIとデスクトップが**同じ挙動**であることを最優先の構造�
 │       ├─ diagnostics/      # ログ、問題報告用の書き出し
 │       └─ index.ts          # 公開面はここだけ
 └─ apps/
-    ├─ desktop/              # Electron
+    ├─ desktop/              # Electron（実体は src/ の下。test/e2e で実際に起動して確かめる）
     │   ├─ main/             # メインプロセス。core を呼ぶのはここだけ
     │   ├─ preload/          # contextBridge 経由の細い橋
+    │   ├─ shared/           # 画面とメインの取り決め（型とチャンネル名）
     │   └─ renderer/         # React + Vite。core を直接 import しない
     ├─ cli/                  # @akari/cli — Node 実行。core を直接呼ぶ
     └─ server/               # @akari/server — ハーネスAPI（HTTP+SSE）とMCPサーバ
@@ -123,8 +124,10 @@ run-start → step-start → text-delta* → tool-call → approval-request
 - **renderer**: `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`。
   外部URLの読み込みとナビゲーションを禁止する。
 
-ストリームは `ipcRenderer.on` の購読で流す。1実行につき1チャンネルIDを割り当て、
-終了時に必ず解除する。
+ストリームは `ipcRenderer.on` の購読で流す。チャンネルは1つ（`akari:chat-event`）に固定し、
+出来事に実行ID（`runId`）を付けて見分ける（チャンネル名をホワイトリストで検査するため、
+実行ごとにチャンネルを作らない）。画面は不要になった購読を必ず解除する。
+画面とメインの取り決めの型は `apps/desktop/src/shared/api.ts` に置く。
 
 ## 状態の持ち主
 

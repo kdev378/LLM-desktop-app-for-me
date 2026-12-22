@@ -1,0 +1,30 @@
+{
+  "name": "@akari/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json",
+    "start": "pnpm build && electron .",
+    "test": "tsc -p tsconfig.json && node --test --experimental-strip-types \"test/*.test.ts\"",
+    "test:e2e": "pnpm build && node --test --experimental-strip-types --test-concurrency=1 \"test/e2e/*.test.ts\""
+  },
+  "dependencies": {
+    "@akari/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "playwright-core": "1.65.2",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-markdown": "10.1.0",
+    "rehype-highlight": "7.0.2",
+    "remark-gfm": "4.0.1",
+    "vite": "8.4.1"
+  }
+}

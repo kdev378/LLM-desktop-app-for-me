@@ -236,6 +236,12 @@ export type {
   RecordedToolCall,
   InflightPartial,
 } from './agent/recorder.js';
+export {
+  chatTurn,
+  type ChatParams,
+  type ChatRecord,
+  type ChatTurnEvent,
+} from './agent/chat-turn.js';
 
 // 会話の保存（docs/spec/04-chat.md / 07-data.md）
 export {

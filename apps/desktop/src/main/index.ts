@@ -1,0 +1,250 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ipcMain,
+  nativeTheme,
+  protocol,
+  session,
+  shell,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from 'electron';
+import { akariHome, createLogger, loadConfig, type Logger } from '@akari/core';
+import { CHANNELS, type ChatEvent, type Result, type SendRequest } from '../shared/api.js';
+import { ChatService, toUiError } from './chat.js';
+import {
+  APP_ENTRY,
+  APP_SCHEME,
+  CONTENT_SECURITY_POLICY,
+  contentTypeOf,
+  isAllowedExternalUrl,
+  isAppUrl,
+  resolveAppFile,
+} from './urls.js';
+
+/**
+ * デスクトップのメインプロセス。core を持つのはここだけ（docs/spec/01-architecture.md）。
+ * 安全の設定は docs/spec/09-security.md「Electron の設定」。
+ */
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const RENDERER_DIR = path.resolve(here, '../renderer');
+const PRELOAD = path.resolve(here, '../preload/index.cjs');
+const MAX_COPY_LENGTH = 10_000_000;
+
+// Akari の置き場（~/.akari、AKARI_HOME で変更可）の下に、Chromium の保存物もまとめる
+const root = akariHome();
+app.setPath('userData', path.join(root, 'desktop'));
+app.setName('Akari');
+// すべての画面を閉じ込め（sandbox）で動かす。--no-sandbox を明示したとき（root で動かす試験の環境）だけは
+// Chromium の OS 側の閉じ込めを外す。その場合も窓ごとの sandbox: true（画面に Node が無いこと）は効いている
+if (!app.commandLine.hasSwitch('no-sandbox')) app.enableSandbox();
+
+// akari://app/ を、通常の Web と同じ扱い（同一オリジンの判定・CSP の 'self'）にする
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+// 2つ目を起動したら、1つ目の窓を前に出して終わる（同じ会話へ2つのプロセスが書かないように）
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  void main();
+}
+
+let mainWindow: BrowserWindow | null = null;
+
+async function main(): Promise<void> {
+  const { config } = await loadConfig(root).catch(() => ({ config: null }));
+  const logger = createLogger({ level: config?.logging.level ?? 'info', dir: `${root}/logs` });
+  await logger.prune(config?.logging.retainDays ?? 14).catch(() => 0);
+  logger.info('desktop.start', { version: app.getVersion(), electron: process.versions.electron });
+
+  const chat = new ChatService({
+    root,
+    logger,
+    emit: (event: ChatEvent) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send(CHANNELS.chatEvent, event);
+      }
+    },
+  });
+
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+
+  app.on('web-contents-created', (_e, contents) => hardenContents(contents, logger));
+
+  // 終わる前に、走っている生成を止めて「停止」として記録し終える
+  let quitting = false;
+  app.on('before-quit', (e) => {
+    if (quitting || chat.runningCount === 0) return;
+    e.preventDefault();
+    quitting = true;
+    void chat.stopAll(3000).finally(() => app.quit());
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  await app.whenReady();
+  restrictSession(logger);
+  registerAppProtocol(logger);
+  registerIpc(chat, logger);
+  mainWindow = createWindow(config?.ui.theme ?? 'system');
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createWindow(config?.ui.theme ?? 'system');
+    }
+  });
+}
+
+function createWindow(theme: 'light' | 'dark' | 'system'): BrowserWindow {
+  nativeTheme.themeSource = theme;
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 760,
+    minWidth: 720,
+    minHeight: 480,
+    show: false,
+    title: 'Akari',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#17181A' : '#FBFAF8',
+    webPreferences: {
+      preload: PRELOAD,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+      spellcheck: false,
+      navigateOnDragDrop: false,
+    },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+  void win.loadURL(APP_ENTRY);
+  return win;
+}
+
+/** 画面の移動・新しい窓・埋め込みをすべて拒む。外部リンクは既定のブラウザへ渡す。 */
+function hardenContents(contents: WebContents, logger: Logger): void {
+  contents.on('will-navigate', (e, url) => {
+    e.preventDefault();
+    logger.warn('desktop.navigate.blocked', { url: url.slice(0, 200) });
+  });
+  contents.on('will-redirect', (e) => e.preventDefault());
+  contents.on('will-attach-webview', (e) => e.preventDefault());
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
+/** 画面からの外部への通信を、通信の層でも止める（CSP と二重に）。 */
+function restrictSession(logger: Logger): void {
+  const ses = session.defaultSession;
+  ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+    const allowed = details.url.startsWith(`${APP_SCHEME}:`) || details.url.startsWith('devtools:');
+    if (!allowed) logger.warn('desktop.request.blocked', { url: details.url.slice(0, 200) });
+    callback({ cancel: !allowed });
+  });
+  // 綴りの辞書を外から取りに行かせない（入力欄の綴りの確認は使わない）
+  ses.setSpellCheckerEnabled(false);
+  // カメラ・マイク・通知・位置などの許可は一切出さない
+  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+}
+
+/** akari://app/ から、書き出した画面のファイルだけを配る。 */
+function registerAppProtocol(logger: Logger): void {
+  protocol.handle(APP_SCHEME, async (request) => {
+    if (request.method !== 'GET') return new Response('Method Not Allowed', { status: 405 });
+    const file = resolveAppFile(RENDERER_DIR, request.url);
+    const type = file ? contentTypeOf(file) : null;
+    if (!file || !type) return new Response('Not Found', { status: 404 });
+    try {
+      const body = await fs.readFile(file);
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': type,
+          'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        },
+      });
+    } catch (err) {
+      logger.warn('desktop.protocol.missing', { file, error: String(err) });
+      return new Response('Not Found', { status: 404 });
+    }
+  });
+}
+
+/**
+ * 画面から呼べる関数。チャンネルは CHANNELS の一覧だけ。
+ * 送り主が自分の画面（akari://app/）でなければ断る。引数は信用せず、ここで形を確かめる。
+ */
+function registerIpc(chat: ChatService, logger: Logger): void {
+  const handle = <T>(
+    channel: string,
+    fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T> | T,
+  ) => {
+    ipcMain.handle(channel, async (event, ...args): Promise<Result<T>> => {
+      if (!isAppUrl(event.senderFrame?.url)) {
+        logger.warn('desktop.ipc.rejected', { channel, url: event.senderFrame?.url ?? '' });
+        return { ok: false, error: { message: '許可されていない呼び出しです。' } };
+      }
+      try {
+        return { ok: true, value: await fn(event, ...args) };
+      } catch (err) {
+        const error = toUiError(err);
+        logger.warn('desktop.ipc.failed', { channel, message: error.message });
+        return { ok: false, error };
+      }
+    });
+  };
+
+  handle(CHANNELS.info, () => chat.info(app.getVersion()));
+  handle(CHANNELS.listConversations, () => chat.list());
+  handle(CHANNELS.openConversation, (_e, id) => chat.open(asString(id, 64)));
+  handle(CHANNELS.send, (_e, raw) => chat.send(asSendRequest(raw)));
+  handle(CHANNELS.stop, (_e, runId) => {
+    chat.stop(asString(runId, 64));
+    return null;
+  });
+  handle(CHANNELS.openExternal, async (_e, url) => {
+    if (!isAllowedExternalUrl(url)) {
+      throw new Error('http / https / mailto 以外のリンクは開きません。');
+    }
+    await shell.openExternal(url);
+    return null;
+  });
+  handle(CHANNELS.copyText, (_e, text) => {
+    clipboard.writeText(asString(text, MAX_COPY_LENGTH));
+    return null;
+  });
+}
+
+function asString(v: unknown, max: number): string {
+  if (typeof v !== 'string' || v.length > max) throw new Error('引数の形が正しくありません。');
+  return v;
+}
+
+function asSendRequest(raw: unknown): SendRequest {
+  if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
+  const r = raw as Record<string, unknown>;
+  const conversationId = r.conversationId === null ? null : asString(r.conversationId, 64);
+  return { conversationId, text: asString(r.text, 1_000_000) };
+}

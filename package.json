@@ -16,7 +16,8 @@
     "format:check": "prettier --check .",
     "akari": "node apps/cli/dist/index.js",
     "test:sandbox": "pnpm -r build && node --test --experimental-strip-types packages/core/test/sandbox.test.ts",
-    "check:sandbox": "pnpm -r build && node tools/check-sandbox.mjs"
+    "check:sandbox": "pnpm -r build && node tools/check-sandbox.mjs",
+    "desktop": "pnpm -r --filter @akari/desktop... build && pnpm --filter @akari/desktop exec electron ."
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
