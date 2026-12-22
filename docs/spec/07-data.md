@@ -97,6 +97,38 @@
 
 ファイル名に ULID を使う。時刻順に並び、衝突せず、ファイルシステムに安全な文字だけを含む。
 
+### 添付（2026-12-23、P7e）
+
+添付の実体は `conversations/<会話ID>.files/<ULID>.<拡張子>` へコピーする（権限 0600。元のファイルを消しても会話は壊れない）。
+メッセージの `content` には、実体への参照を持つパートを入れる（型は `04-chat.md`）。
+
+```ts
+type ImagePart = {
+  type: "image";
+  mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  dataRef: string;     // "<会話ID>.files/<ULID>.png"。conversations/ からの相対パス
+  name: string;        // 付けたときのファイル名（表示用）
+  bytes: number;
+};
+type FilePart = {
+  type: "file";
+  name: string;
+  mimeType: string;    // テキスト系だけ。"text/plain" など
+  dataRef: string;
+  bytes: number;
+  textExcerpt: string; // モデルへ送る中身。先頭 256KB まで（UTF-8 のバイトで数え、文字の途中では切らない）
+  truncated: boolean;  // 256KB を超えて省いたか
+};
+```
+
+- `dataRef` は**必ず `<その会話のID>.files/` で始まり**、`..` や区切り文字を含まない。読むときも確かめ、外れていれば読まない
+  （会話ファイルを書き換えられても、会話の外のファイルを読ませない）。
+- 送るときは `textExcerpt` を本文に埋め込む（ファイル名付き）。実体は読み直さない（送る内容を、付けたときに見せたものと変えない）。
+- 画像は送るときに実体を読み、`data:` の URL として送る。読めなければ、その画像は送らずに「読めませんでした」と本文に書く。
+- 発言を編集したら、新しい発言は元の添付のパートをそのまま持つ（同じ `dataRef` を指す。複製しない）。
+- 実体は会話と一緒にゴミ箱へ移り、一緒に戻り、一緒に消える。
+- 版を上げない（`schemaVersion` は変えない）。前の版の Akari も `image` / `file` のパートを消さずに読み、「[添付]」と表示するため。
+
 ## 書き込みの規則
 
 すべての保存は次の手順で行う。途中でプロセスが落ちても、旧版か新版のどちらかが残る。

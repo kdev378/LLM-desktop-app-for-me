@@ -12,14 +12,14 @@ export const APP_ENTRY = `${APP_ORIGIN}/index.html`;
 
 /**
  * 画面の Content-Security-Policy。自分の配信するスクリプトと CSS だけを許し、
- * 外への通信（connect / img / font / frame）は一切許さない。
+ * 外への通信（connect / img / font / frame）は一切許さない。img の blob: は、画面が自分で作る添付の画像の表示用（外へは出ない）。
  * 画面からの通信はすべて IPC でメインを経由する。
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self'",
+  "img-src 'self' blob:",
   "font-src 'self'",
   "connect-src 'none'",
   "media-src 'none'",

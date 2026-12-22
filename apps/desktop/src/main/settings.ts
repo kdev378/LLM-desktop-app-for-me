@@ -133,7 +133,10 @@ export class SettingsService {
       });
       addedId = endpoint.id;
       const apiKeyRef = await this.applyKey(next, endpoint, input.key);
-      return updateEndpoint(next, endpoint.id, { apiKeyRef });
+      return updateEndpoint(next, endpoint.id, {
+        apiKeyRef,
+        capabilities: { ...endpoint.capabilities, vision: input.vision },
+      });
     });
     this.logger.info('desktop.settings.endpointAdded', { id: addedId });
     return this.view();
@@ -169,6 +172,8 @@ export class SettingsService {
         defaultModel: checked.defaultModel,
         timeoutMs: checked.timeoutMs,
         apiKeyRef,
+        // 判定結果は残し、画像を読めるかだけ利用者の選んだものにする
+        capabilities: { ...target.capabilities, vision: input.vision },
       });
     });
     await this.forgetUnusedKey(oldRef, config);
@@ -402,6 +407,7 @@ function endpointView(e: Endpoint, config: Config, keys: Record<string, string>)
     active: config.activeEndpointId === e.id,
     probedModel: e.capabilities.probedModel,
     probedAt: e.capabilities.probedAt,
+    vision: e.capabilities.vision,
     models: Object.entries(e.capabilities.byModel)
       .map(([model, m]) => ({
         model,
@@ -498,6 +504,8 @@ export function asEndpointInput(raw: unknown, allowKeep: boolean): EndpointInput
     defaultModel: model === '' ? null : model,
     timeoutSec,
     key: asKeyInput(r.key, allowKeep),
+    // 古い画面から来たら「分からない」（P7e より前の形）
+    vision: r.vision === 'yes' || r.vision === 'no' ? r.vision : 'auto',
   };
 }
 

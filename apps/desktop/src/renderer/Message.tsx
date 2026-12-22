@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { DisplayMessage, RunState } from '../shared/api';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import type { AttachmentView, DisplayMessage, RunState } from '../shared/api';
 import { akari } from './api';
 import { Markdown } from './Markdown';
-import { formatSeconds, useNow } from './format';
+import { formatBytes, formatSeconds, useNow } from './format';
 import { LampIcon } from './icons';
 
 /** メッセージへの操作。どれも、その会話が生成中でないときだけ押せる。 */
@@ -19,11 +19,15 @@ export type MessageActions = {
 export function MessageItem({
   message,
   actions,
+  conversationId,
 }: {
   message: DisplayMessage;
   actions: MessageActions;
+  conversationId: string | null;
 }) {
-  if (message.role === 'user') return <UserMessage message={message} actions={actions} />;
+  if (message.role === 'user') {
+    return <UserMessage message={message} actions={actions} conversationId={conversationId} />;
+  }
   return (
     <article className="msg msg-assistant" aria-label="応答">
       {message.reasoning ? <Reasoning text={message.reasoning} /> : null}
@@ -49,13 +53,24 @@ export function MessageItem({
   );
 }
 
-function UserMessage({ message, actions }: { message: DisplayMessage; actions: MessageActions }) {
+function UserMessage({
+  message,
+  actions,
+  conversationId,
+}: {
+  message: DisplayMessage;
+  actions: MessageActions;
+  conversationId: string | null;
+}) {
   const [editing, setEditing] = useState(false);
+  const attachments = message.attachments ?? [];
   if (editing) {
     return (
       <EditBox
         initial={message.text}
         busy={actions.busy}
+        // 添付は引き継ぐので、本文を空にしても送り直せる
+        allowEmpty={attachments.length > 0}
         onCancel={() => setEditing(false)}
         onSubmit={async (text) => {
           if (await actions.onEdit(message.id, text)) setEditing(false);
@@ -65,7 +80,14 @@ function UserMessage({ message, actions }: { message: DisplayMessage; actions: M
   }
   return (
     <article className="msg msg-user" aria-label="あなたの発言">
-      <div className="bubble">{message.text}</div>
+      {attachments.length > 0 && conversationId !== null ? (
+        <ul className="msg-attachments" aria-label="添付">
+          {attachments.map((a) => (
+            <Attachment key={a.dataRef} attachment={a} conversationId={conversationId} />
+          ))}
+        </ul>
+      ) : null}
+      {message.text !== '' ? <div className="bubble">{message.text}</div> : null}
       <div className="msg-user-tools">
         <BranchSwitcher message={message} actions={actions} />
         {message.canEdit ? (
@@ -83,6 +105,59 @@ function UserMessage({ message, actions }: { message: DisplayMessage; actions: M
   );
 }
 
+/** 送った添付。画像はメインから読んで見本を出す（読めなければ名前だけ）。 */
+function Attachment({
+  attachment,
+  conversationId,
+}: {
+  attachment: AttachmentView;
+  conversationId: string;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (attachment.kind !== 'image') return;
+    let made: string | null = null;
+    let live = true;
+    void akari.readAttachment({ conversationId, dataRef: attachment.dataRef }).then((r) => {
+      if (!live) return;
+      if (!r.ok) {
+        setFailed(true);
+        return;
+      }
+      made = URL.createObjectURL(
+        new Blob([r.value.data as Uint8Array<ArrayBuffer>], { type: r.value.mimeType }),
+      );
+      setUrl(made);
+    });
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [attachment.kind, attachment.dataRef, conversationId]);
+
+  if (attachment.kind === 'image' && url) {
+    return (
+      <li className="msg-attachment msg-attachment-image">
+        <img src={url} alt={attachment.name} title={attachment.name} />
+      </li>
+    );
+  }
+  return (
+    <li className="attachment-chip">
+      <span className="attachment-icon" aria-hidden="true">
+        {attachment.kind === 'image' ? '🖼' : '📄'}
+      </span>
+      <span className="attachment-name">{attachment.name}</span>
+      <span className="attachment-size">
+        {formatBytes(attachment.bytes)}
+        {attachment.truncated ? '・先頭 256KB だけ送りました' : ''}
+        {failed ? '・画像を読めませんでした' : ''}
+      </span>
+    </li>
+  );
+}
+
 /** 生成中の、今回送った発言（保存済みの表示とは別に出す）。 */
 export function UserBubble({ text }: { text: string }) {
   return (
@@ -96,6 +171,7 @@ export function UserBubble({ text }: { text: string }) {
 function EditBox(props: {
   initial: string;
   busy: boolean;
+  allowEmpty?: boolean;
   onCancel: () => void;
   onSubmit: (text: string) => Promise<void>;
 }) {
@@ -117,7 +193,7 @@ function EditBox(props: {
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
 
-  const empty = text.trim() === '';
+  const empty = text.trim() === '' && !props.allowEmpty;
   const submit = () => {
     if (props.busy || empty) return;
     void props.onSubmit(text);

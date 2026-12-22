@@ -27,6 +27,8 @@ export type TranscriptEntry = {
   source?: 'akari';
   /** 生成に失敗した応答。送らない。 */
   failed?: boolean;
+  /** 利用者の発言に付いた画像（会話の添付の参照）。実体は送る直前に読む（resolveImages）。 */
+  images?: Array<{ mimeType: string; dataRef: string; name: string }>;
 };
 
 /**
@@ -87,7 +89,11 @@ export function buildApiMessages(
 
     flush();
     if (m.role === 'user') {
-      out.push({ role: 'user', content: m.text });
+      out.push({
+        role: 'user',
+        content: m.text,
+        ...(m.images && m.images.length > 0 ? { images: m.images.map((i) => ({ ...i })) } : {}),
+      });
       continue;
     }
     // assistant
@@ -127,7 +133,12 @@ function mergeUserRuns(messages: ChatMessage[]): ChatMessage[] {
   for (const m of messages) {
     const prev = out.at(-1);
     if (m.role === 'user' && prev?.role === 'user') {
-      out[out.length - 1] = { ...prev, content: `${prev.content}\n\n${m.content}` };
+      const images = [...(prev.images ?? []), ...(m.images ?? [])];
+      out[out.length - 1] = {
+        ...prev,
+        content: `${prev.content}\n\n${m.content}`,
+        ...(images.length > 0 ? { images } : {}),
+      };
     } else out.push(m);
   }
   return out;

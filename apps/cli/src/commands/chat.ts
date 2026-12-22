@@ -53,15 +53,20 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
     throw new ExitError(EXIT.usage, '--max-tokens は 1 以上の整数で指定してください。');
   }
 
-  let conversation = await chooseConversation(ctx, opts, {
-    kind: 'chat',
-    workspace: null,
-    settings: {
-      endpointId: endpoint.id,
-      model,
-      ...(opts.system ? { systemPrompt: opts.system } : {}),
+  let conversation = await chooseConversation(
+    ctx,
+    opts,
+    {
+      kind: 'chat',
+      workspace: null,
+      settings: {
+        endpointId: endpoint.id,
+        model,
+        ...(opts.system ? { systemPrompt: opts.system } : {}),
+      },
     },
-  });
+    endpoint.capabilities.vision === 'yes',
+  );
   // システムプロンプトは、指定があればそれ、無ければ続きの会話に保存したもの
   const system = opts.system ?? conversation.source?.header.settings.systemPrompt;
   if (opts.system && conversation.continued && conversation.target) {

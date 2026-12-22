@@ -19,7 +19,14 @@ export type ChatMessage = {
    * 求められてから `reasoning_content` として載せる（docs/spec/02-provider.md「履歴の思考」）。
    */
   reasoning?: string;
+  /**
+   * user の画像。`data`（base64）があるものだけを送る。読む前は `dataRef`（会話の添付の参照）だけを持つ。
+   * 本文には `[画像: 名前]` の印が入っている（07-data.md「添付」）。
+   */
+  images?: ImageInput[];
 };
+
+export type ImageInput = { mimeType: string; name?: string; dataRef?: string; data?: string };
 
 export type ToolCallRequest = {
   id: string;

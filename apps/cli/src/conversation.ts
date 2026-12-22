@@ -3,6 +3,7 @@ import {
   getProviderError,
   isAkariError,
   toApiMessages,
+  resolveImages,
   toTranscript,
   tildify,
   type ChatMessage,
@@ -44,6 +45,8 @@ export async function chooseConversation(
   ctx: CliContext,
   opts: ConversationOptions,
   init: { kind: ConversationKind; workspace: string | null; settings: ConversationSettings },
+  /** 今の接続先が「画像を読める」か。デスクトップで付けた画像を、続きで送るかを決める。 */
+  vision = false,
 ): Promise<ConversationChoice> {
   const store = new ConversationStore(ctx.root);
   const save = opts.save !== false;
@@ -100,8 +103,12 @@ export async function chooseConversation(
     for (const p of source.problems) note(p.message);
   }
 
+  // 画像の実体は送る前に読む。読めない接続先なら、送らなかったと本文に書く（04-chat.md「添付」）
   const history = source
-    ? toApiMessages(source.thread(), { dropFailedTurns: init.kind === 'chat' })
+    ? await resolveImages(
+        toApiMessages(source.thread(), { dropFailedTurns: init.kind === 'chat' }),
+        { vision, read: (ref) => source.readAttachment(ref) },
+      )
     : [];
   const target = !save ? null : (source ?? (await store.create(init)));
   const transcript = source ? toTranscript(source.thread()) : [];

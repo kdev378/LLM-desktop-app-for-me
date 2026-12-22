@@ -72,7 +72,40 @@ export type DisplayMessage = {
   canRegenerate?: boolean;
   /** 止まった応答で、続きを書ける（停止・アプリの終了・長さの上限）。 */
   canContinue?: boolean;
+  /** 利用者の発言に付けた添付（04-chat.md「添付」）。 */
+  attachments?: AttachmentView[];
 };
+
+/** 送った添付。画像の中身は readAttachment で取る。 */
+export type AttachmentView = {
+  kind: 'image' | 'file';
+  name: string;
+  bytes: number;
+  /** 会話の添付の参照。画像の表示に使う。 */
+  dataRef: string;
+  /** テキスト系で、256KB を超えて省いた。 */
+  truncated: boolean;
+};
+
+/** 付けようとしているファイル。中身は画面で読んでメインへ渡す。 */
+export type AttachmentInput = { name: string; data: Uint8Array };
+
+/**
+ * 付ける前の確かめの結果。付けられないもの（PDF など）は Result の失敗で返す。
+ * vision は今の接続先の「画像を読めるか」。画像を付けてよいかは画面がこれで決め、送るときにメインでも確かめる。
+ */
+export type AttachmentInfo = {
+  kind: 'image' | 'text';
+  name: string;
+  bytes: number;
+  truncated: boolean;
+  vision: VisionSetting;
+};
+
+/** 接続先が画像を読めるか。auto は「分からない」（機能判定では調べない。利用者が選ぶ）。 */
+export type VisionSetting = 'auto' | 'yes' | 'no';
+
+export type AttachmentRef = { conversationId: string; dataRef: string };
 
 /** 実行中の生成。画面を再読み込みしても、ここから表示を戻せる。 */
 export type RunState = {
@@ -133,6 +166,8 @@ export type SendRequest = {
   /** null なら新しい会話を作る。 */
   conversationId: string | null;
   text: string;
+  /** 添付。1つの発言に10個、1つ 10MB まで。 */
+  attachments?: AttachmentInput[];
 };
 
 export type SendResult = { conversationId: string; runId: string };
@@ -192,6 +227,7 @@ export type EndpointView = {
   probedModel: string | null;
   probedAt: string | null;
   models: ModelCapabilityView[];
+  vision: VisionSetting;
 };
 
 // ---- P7c-2: MCP・Web・記憶（効くのは akari run・対話画面・P8 の画面。今の Chat は道具を使わない） ----
@@ -300,6 +336,7 @@ export type EndpointInput = {
   defaultModel: string | null;
   timeoutSec: number;
   key: KeyInput;
+  vision: VisionSetting;
 };
 
 export type EndpointUpdate = { id: string; input: EndpointInput };
@@ -356,6 +393,8 @@ export type AkariApi = {
   restoreConversation(id: string): Promise<Result<TrashItem[]>>;
   /** ゴミ箱を空にする。confirm に「削除」と打ったものを渡す（取り違えの防止）。 */
   emptyTrash(confirm: string): Promise<Result<{ removed: number }>>;
+  checkAttachment(input: AttachmentInput): Promise<Result<AttachmentInfo>>;
+  readAttachment(ref: AttachmentRef): Promise<Result<{ mimeType: string; data: Uint8Array }>>;
   settings(): Promise<Result<SettingsView>>;
   addEndpoint(input: EndpointInput): Promise<Result<SettingsView>>;
   updateEndpoint(req: EndpointUpdate): Promise<Result<SettingsView>>;
@@ -414,6 +453,8 @@ export const CHANNELS = {
   listTrash: 'akari:trash:list',
   restoreConversation: 'akari:trash:restore',
   emptyTrash: 'akari:trash:empty',
+  checkAttachment: 'akari:attachments:check',
+  readAttachment: 'akari:attachments:read',
   chatEvent: 'akari:chat-event',
   settings: 'akari:settings:get',
   addEndpoint: 'akari:settings:endpoint-add',

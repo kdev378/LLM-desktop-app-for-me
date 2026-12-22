@@ -28,6 +28,8 @@ export type FakeServer = {
   lastRoles: string[];
   /** 最後に受け取った Authorization ヘッダ。 */
   lastAuthorization: string | null;
+  /** 最後に受け取った messages（送った形をそのまま）。 */
+  lastMessages: Array<{ role: string; content: unknown }>;
   close: () => Promise<void>;
 };
 
@@ -83,6 +85,7 @@ export async function startFakeServer(opts: FakeServerOptions = {}): Promise<Fak
     requests: 0,
     lastRoles: [] as string[],
     lastAuthorization: null as string | null,
+    lastMessages: [] as Array<{ role: string; content: unknown }>,
   };
   const models = opts.models ?? ['fake-model'];
   const server = http.createServer((req, res) => {
@@ -104,11 +107,18 @@ export async function startFakeServer(opts: FakeServerOptions = {}): Promise<Fak
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', async () => {
-        const parsed = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
+        const parsed = JSON.parse(body) as { messages: Array<{ role: string; content: unknown }> };
         const last = [...parsed.messages].reverse().find((m) => m.role === 'user');
         state.lastRoles = parsed.messages.map((m) => m.role);
+        state.lastMessages = parsed.messages;
+        // 画像付きの発言は配列で来る。文字の部分で振る舞いを決める
+        const lastText = Array.isArray(last?.content)
+          ? (last.content as Array<{ type: string; text?: string }>)
+              .map((p) => p.text ?? '')
+              .join('')
+          : String(last?.content ?? '');
         const plan = planFor(
-          last?.content ?? '',
+          lastText,
           state.requests,
           parsed.messages.at(-1)?.role === 'assistant',
         );
@@ -157,6 +167,9 @@ export async function startFakeServer(opts: FakeServerOptions = {}): Promise<Fak
     get lastAuthorization() {
       return state.lastAuthorization;
     },
+    get lastMessages() {
+      return state.lastMessages;
+    },
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections();
@@ -165,7 +178,9 @@ export async function startFakeServer(opts: FakeServerOptions = {}): Promise<Fak
   };
 }
 
-export async function makeHome(endpoint: { baseUrl: string; defaultModel?: string } | null) {
+export async function makeHome(
+  endpoint: { baseUrl: string; defaultModel?: string; vision?: 'auto' | 'yes' | 'no' } | null,
+) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'akari-desktop-'));
   const config = configSchema.parse(
     endpoint
@@ -177,6 +192,7 @@ export async function makeHome(endpoint: { baseUrl: string; defaultModel?: strin
               baseUrl: endpoint.baseUrl,
               defaultModel: endpoint.defaultModel ?? null,
               timeoutMs: 5000,
+              ...(endpoint.vision ? { capabilities: { vision: endpoint.vision } } : {}),
             },
           ],
           activeEndpointId: 'ep_fake',

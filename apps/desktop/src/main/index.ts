@@ -14,15 +14,16 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
-import { akariHome, createLogger, loadConfig, type Logger } from '@akari/core';
+import { akariHome, createLogger, loadConfig, ATTACHMENT_LIMITS, type Logger } from '@akari/core';
 import {
   CHANNELS,
   type ChatEvent,
   type MessageRequest,
   type Result,
   type SendRequest,
+  type AttachmentInput,
 } from '../shared/api.js';
-import { ChatService, toUiError } from './chat.js';
+import { ChatService, toUiError, UserFacingError } from './chat.js';
 import {
   SettingsService,
   asAppearance,
@@ -279,6 +280,15 @@ function registerIpc(
   handle(CHANNELS.listTrash, () => chat.listTrash());
   handle(CHANNELS.restoreConversation, (_e, id) => chat.restore(asString(id, 64)));
   handle(CHANNELS.emptyTrash, (_e, confirm) => chat.emptyTrash(asString(confirm, 16)));
+  handle(CHANNELS.checkAttachment, (_e, raw) => chat.checkAttachment(asAttachment(raw)));
+  handle(CHANNELS.readAttachment, (_e, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
+    const r = raw as Record<string, unknown>;
+    return chat.readAttachment({
+      conversationId: asString(r.conversationId, 64),
+      dataRef: asString(r.dataRef, 200),
+    });
+  });
   handle(CHANNELS.stop, (_e, runId) => {
     chat.stop(asString(runId, 64));
     return null;
@@ -361,5 +371,26 @@ function asSendRequest(raw: unknown): SendRequest {
   if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
   const r = raw as Record<string, unknown>;
   const conversationId = r.conversationId === null ? null : asString(r.conversationId, 64);
-  return { conversationId, text: asString(r.text, 1_000_000) };
+  const text = asString(r.text, 1_000_000);
+  if (r.attachments === undefined) return { conversationId, text };
+  if (!Array.isArray(r.attachments)) throw new Error('引数の形が正しくありません。');
+  if (r.attachments.length > ATTACHMENT_LIMITS.perMessage) {
+    throw new UserFacingError({
+      message: `添付は1つの発言に ${ATTACHMENT_LIMITS.perMessage} 個までです。`,
+    });
+  }
+  return { conversationId, text, attachments: r.attachments.map(asAttachment) };
+}
+
+/** 添付1つ。中身は Uint8Array（構造化複製で届く）。大きさは core でも確かめる。 */
+function asAttachment(raw: unknown): AttachmentInput {
+  if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
+  const r = raw as Record<string, unknown>;
+  if (!(r.data instanceof Uint8Array)) throw new Error('引数の形が正しくありません。');
+  if (r.data.length > ATTACHMENT_LIMITS.maxBytes) {
+    throw new UserFacingError({
+      message: `「${String(r.name).slice(0, 100)}」は大きすぎます（1つ ${ATTACHMENT_LIMITS.maxBytes / 1024 / 1024}MB まで）。`,
+    });
+  }
+  return { name: asString(r.name, 1000), data: r.data };
 }

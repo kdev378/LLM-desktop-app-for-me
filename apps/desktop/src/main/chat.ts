@@ -9,10 +9,17 @@ import {
   isLikelyChatModel,
   loadConfig,
   resolveEndpoint,
+  resolveImages,
   textOf,
   toApiMessages,
   ulid,
+  classifyAttachment,
+  cleanAttachmentName,
+  ATTACHMENT_LIMITS,
   type ChatMessage,
+  type ContentPart,
+  type FilePart,
+  type ImagePart,
   type Conversation,
   type ConversationRecorder,
   type Logger,
@@ -21,6 +28,10 @@ import {
 } from '@akari/core';
 import type {
   AppInfo,
+  AttachmentInfo,
+  AttachmentInput,
+  AttachmentRef,
+  AttachmentView,
   ChatEvent,
   ContextMeter,
   ConversationSummary,
@@ -225,6 +236,8 @@ export class ChatService {
   }
 
   async send(req: SendRequest): Promise<SendResult> {
+    const attachments = req.attachments ?? [];
+    if (attachments.length > 0) return this.sendWithAttachments(req, attachments);
     const text = checkText(req.text);
     if (req.conversationId !== null) this.assertIdle(req.conversationId);
     // 新しい会話は、送る準備ができてから作る（失敗して空の会話が残らないように）
@@ -242,9 +255,92 @@ export class ChatService {
     });
   }
 
+  /**
+   * 添付付きの発言を送る（04-chat.md「添付」）。発言を先に保存してから、再生成と同じ道で応答を作る
+   * （送る内容の末尾が、保存した添付付きの発言になる）。
+   */
+  private async sendWithAttachments(
+    req: SendRequest,
+    attachments: AttachmentInput[],
+  ): Promise<SendResult> {
+    const text = typeof req.text === 'string' ? req.text : '';
+    if (text.length > MAX_TEXT_LENGTH) {
+      throw new UserFacingError({ message: '長すぎて送れません（100万文字まで）。' });
+    }
+    if (req.conversationId !== null) this.assertIdle(req.conversationId);
+    // 付けられるかを先に全部確かめる（途中で断って、空の会話や半端な添付を残さない）
+    const { config } = await loadConfig(this.root);
+    const vision = activeVision(config);
+    for (const a of attachments) checkAttachmentFor(a, vision);
+    const p = await this.prepare(req.conversationId);
+    const { conv } = p;
+    const parts: ContentPart[] = text.trim() === '' ? [] : [{ type: 'text', text }];
+    try {
+      for (const a of attachments) parts.push(await conv.saveAttachment(a.name, a.data));
+    } catch (err) {
+      throw new UserFacingError(toUiError(err));
+    }
+    return this.sendParts(p, parts, conv.header.activeLeafId);
+  }
+
+  /** 保存してから応答を作る（添付付き）。parent の子として発言を足す。 */
+  private async sendParts(
+    p: Prepared,
+    parts: ContentPart[],
+    parent: string | null,
+  ): Promise<SendResult> {
+    const { conv } = p;
+    const user = await conv.append({ role: 'user', content: parts }, { parentId: parent });
+    return this.startRun(p, {
+      userText: '',
+      initialText: '',
+      messages: this.history(conv, user.id),
+      recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: user.id }),
+      recordUser: false,
+      viewLeaf: user.id,
+      keepUserOnCancel: null,
+    });
+  }
+
+  /** 付ける前の確かめ。付けられないものは理由を返す。 */
+  async checkAttachment(input: AttachmentInput): Promise<AttachmentInfo> {
+    const { config } = await loadConfig(this.root);
+    const vision = activeVision(config);
+    const name = cleanAttachmentName(input.name);
+    const c = classifyAttachment(name, input.data);
+    if (c.kind === 'unsupported') throw new UserFacingError({ message: c.reason });
+    return {
+      kind: c.kind,
+      name,
+      bytes: c.bytes,
+      truncated: c.kind === 'text' && c.truncated,
+      vision,
+    };
+  }
+
+  /** 画像の添付を画面に見せるために読む。 */
+  async readAttachment(ref: AttachmentRef): Promise<{ mimeType: string; data: Uint8Array }> {
+    const conv = await this.conversation(ref.conversationId);
+    const part = conv
+      .all()
+      .flatMap((m) => m.content)
+      .find((c): c is ImagePart => c.type === 'image' && c.dataRef === ref.dataRef);
+    if (!part) throw new UserFacingError({ message: 'その添付はこの会話にありません。' });
+    try {
+      return {
+        mimeType: part.mimeType,
+        data: new Uint8Array(await conv.readAttachment(part.dataRef)),
+      };
+    } catch (err) {
+      throw new UserFacingError({
+        message: `添付「${part.name}」を読めませんでした。`,
+        detail: (err as Error).message,
+      });
+    }
+  }
+
   /** 自分の発言を書き直して送り直す。元の発言と、それに続く会話は消さない（兄弟の枝になる）。 */
   async edit(req: EditRequest): Promise<SendResult> {
-    const text = checkText(req.text);
     this.assertIdle(req.conversationId);
     const p = await this.prepare(req.conversationId);
     const { conv } = p;
@@ -252,6 +348,17 @@ export class ChatService {
     if (target.role !== 'user') {
       throw new UserFacingError({ message: '編集できるのは自分の発言だけです。' });
     }
+    // 添付は引き継ぐ（同じ実体を指す。複製しない）。添付があれば本文は空でもよい
+    const kept = target.content.filter((c) => c.type !== 'text');
+    if (kept.length > 0) {
+      const t = typeof req.text === 'string' ? req.text : '';
+      if (t.length > MAX_TEXT_LENGTH) {
+        throw new UserFacingError({ message: '長すぎて送れません（100万文字まで）。' });
+      }
+      const parts: ContentPart[] = t.trim() === '' ? kept : [{ type: 'text', text: t }, ...kept];
+      return this.sendParts(p, parts, target.parentId);
+    }
+    const text = checkText(req.text);
     const parent = target.parentId;
     return this.startRun(p, {
       userText: text,
@@ -437,7 +544,6 @@ export class ChatService {
 
   private async execute(run: ActiveRun, p: Prepared, plan: RunPlan): Promise<void> {
     const { conv, endpoint, provider, model, generation } = p;
-    const { messages } = plan;
     const { state, controller } = run;
     let added = '';
     let prefillChecked = plan.continuesFrom === undefined;
@@ -471,6 +577,11 @@ export class ChatService {
       }
       this.setPhase(run, 'waiting');
       this.logger.info('desktop.run.start', { ...ids, endpointId: endpoint.id, model });
+      // 画像の実体は送る直前に読む。読めない接続先なら送らず、本文にそう書く（07-data.md「添付」）
+      const messages = await resolveImages(plan.messages, {
+        vision: endpoint.capabilities.vision === 'yes',
+        read: (ref) => conv.readAttachment(ref),
+      });
       const reasoningLevel =
         generation.reasoning === 'auto'
           ? undefined
@@ -727,10 +838,24 @@ export class ChatService {
 }
 
 function toDisplay(m: StoredMessage): DisplayMessage {
+  const attachments = m.content
+    .filter((c): c is ImagePart | FilePart => c.type === 'image' || c.type === 'file')
+    .map((c): AttachmentView => ({
+      kind: c.type,
+      name: c.name,
+      bytes: c.bytes,
+      dataRef: c.dataRef,
+      truncated: c.type === 'file' && c.truncated === true,
+    }));
   return {
     id: m.id,
     role: m.role === 'user' ? 'user' : 'assistant',
-    text: textOf(m.content),
+    // 添付は本文に混ぜず、別に見せる
+    text: m.content
+      .filter((c) => c.type === 'text')
+      .map((c) => (c as { text: string }).text)
+      .join(''),
+    ...(attachments.length > 0 ? { attachments } : {}),
     ...(m.reasoning ? { reasoning: m.reasoning } : {}),
     createdAt: m.meta.createdAt,
     ...(m.meta.model ? { model: m.meta.model } : {}),
@@ -749,6 +874,33 @@ function toDisplay(m: StoredMessage): DisplayMessage {
         }
       : {}),
   };
+}
+
+/** 今の接続先が画像を読めるか（利用者が選んだもの）。接続先が無ければ「分からない」。 */
+function activeVision(
+  config: Awaited<ReturnType<typeof loadConfig>>['config'],
+): 'auto' | 'yes' | 'no' {
+  const ep = config.endpoints.find((e) => e.id === config.activeEndpointId) ?? config.endpoints[0];
+  return ep?.capabilities.vision ?? 'auto';
+}
+
+/** 送る前の確かめ。画面でも確かめているが、画面を通さずに頼まれても同じに断る。 */
+function checkAttachmentFor(a: AttachmentInput, vision: 'auto' | 'yes' | 'no'): void {
+  const c = classifyAttachment(cleanAttachmentName(a.name), a.data);
+  if (c.kind === 'unsupported') throw new UserFacingError({ message: c.reason });
+  if (c.kind === 'image' && vision !== 'yes') throw new UserFacingError(visionError(vision));
+}
+
+export function visionError(vision: 'auto' | 'no'): UiError {
+  return vision === 'no'
+    ? {
+        message: 'この接続先は画像を読めない設定です。画像は付けられません。',
+        hint: '読めるモデルなら、設定の接続先で「画像を読めるか」を「読める」に変えてください。',
+      }
+    : {
+        message: 'この接続先が画像を読めるか分かりません。',
+        hint: '設定の接続先で「画像を読めるか」を選ぶと付けられます（読めないモデルに送っても、適当に答えることがあるため、自動では決めません）。',
+      };
 }
 
 function checkText(text: unknown): string {

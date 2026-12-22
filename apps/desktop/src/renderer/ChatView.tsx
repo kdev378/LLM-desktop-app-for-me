@@ -1,5 +1,11 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { ContextMeter, ConversationView, RunState, UiError } from '../shared/api';
+import type {
+  AttachmentInput,
+  ContextMeter,
+  ConversationView,
+  RunState,
+  UiError,
+} from '../shared/api';
 import { Composer } from './Composer';
 import { LiveMessage, MessageItem, UserBubble, type MessageActions } from './Message';
 
@@ -12,8 +18,9 @@ type Props = {
   sendError: UiError | null;
   endpointProblem: UiError | null;
   sending: boolean;
-  onSend: (text: string) => Promise<boolean>;
+  onSend: (text: string, attachments: AttachmentInput[]) => Promise<boolean>;
   onStop: () => void;
+  onOpenEndpointSettings: () => void;
   actions: MessageActions;
 };
 
@@ -55,7 +62,12 @@ export function ChatView(props: Props) {
             <Banner key={p} kind="warn" error={{ message: p }} />
           ))}
           {messages.map((m) => (
-            <MessageItem key={m.id} message={m} actions={props.actions} />
+            <MessageItem
+              key={m.id}
+              message={m}
+              actions={props.actions}
+              conversationId={conversationId}
+            />
           ))}
           {run ? (
             <>
@@ -88,6 +100,7 @@ export function ChatView(props: Props) {
             readOnly={view?.readOnly ?? false}
             onSend={props.onSend}
             onStop={props.onStop}
+            onOpenEndpointSettings={props.onOpenEndpointSettings}
           />
         </div>
       </div>

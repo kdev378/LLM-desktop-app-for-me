@@ -119,11 +119,16 @@ export async function interactiveCommand(opts: InteractiveOptions): Promise<void
     };
   }
 
-  const conversation = await chooseConversation(ctx, opts, {
-    kind: setup.kind === 'agent' ? 'agent' : 'chat',
-    workspace: setup.kind === 'agent' ? setup.workspace.root : null,
-    settings: { endpointId: endpoint.id, model },
-  });
+  const conversation = await chooseConversation(
+    ctx,
+    opts,
+    {
+      kind: setup.kind === 'agent' ? 'agent' : 'chat',
+      workspace: setup.kind === 'agent' ? setup.workspace.root : null,
+      settings: { endpointId: endpoint.id, model },
+    },
+    endpoint.capabilities.vision === 'yes',
+  );
 
   const controller = new Controller({
     ctx,

@@ -78,6 +78,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
     assert.deepEqual(probe.akariKeys, [
       'addEndpoint',
       'builtinStatus',
+      'checkAttachment',
       'continueMessage',
       'copyText',
       'editMessage',
@@ -98,6 +99,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'openConversation',
       'openExternal',
       'probeEndpoint',
+      'readAttachment',
       'regenerate',
       'removeEndpoint',
       'restoreConversation',

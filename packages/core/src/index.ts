@@ -87,6 +87,7 @@ export type {
   Provider,
   ChatEvent,
   ChatMessage,
+  ImageInput,
   ChatRequest,
   ToolCallRequest,
   ToolDefinition,
@@ -265,6 +266,7 @@ export {
   Conversation,
   CONVERSATION_SCHEMA_VERSION,
   textOf,
+  apiTextOf,
   type ConversationHeader,
   type ConversationKind,
   type ConversationSettings,
@@ -276,7 +278,18 @@ export {
   type LoadProblem,
   type NewMessage,
 } from './store/conversations.js';
-export { toApiMessages, toTranscript } from './store/replay.js';
+export { toApiMessages, toTranscript, resolveImages } from './store/replay.js';
+export {
+  classifyAttachment,
+  cleanAttachmentName,
+  formatBytes,
+  isSafeDataRef,
+  ATTACHMENT_LIMITS,
+  type ImagePart,
+  type FilePart,
+  type AttachmentClass,
+  type ImageMime,
+} from './store/attachments.js';
 export { buildApiMessages, type TranscriptEntry } from './agent/transcript.js';
 
 // 文脈の管理と圧縮（docs/spec/16-context.md）

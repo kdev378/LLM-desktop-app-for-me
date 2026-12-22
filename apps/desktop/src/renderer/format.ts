@@ -36,3 +36,10 @@ export function useNow(active: boolean): number {
 }
 
 export const isMac = navigator.platform.toLowerCase().includes('mac');
+
+/** ファイルの大きさ（core の formatBytes と同じ書き方）。 */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}

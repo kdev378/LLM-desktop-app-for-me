@@ -8,6 +8,15 @@ import type { FinishReason, ProviderError, Usage } from '../provider/types.js';
 import type { RunEndReason } from '../agent/events.js';
 import type { Compaction } from '../context/digest.js';
 import type { ConversationRecorder, InflightPartial, RecordedMessage } from '../agent/recorder.js';
+import {
+  classifyAttachment,
+  cleanAttachmentName,
+  imageMarker,
+  isSafeDataRef,
+  renderFileForModel,
+  type FilePart,
+  type ImagePart,
+} from './attachments.js';
 
 /**
  * 会話の保存。仕様: docs/spec/04-chat.md / docs/spec/07-data.md
@@ -30,10 +39,8 @@ const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
  */
 const FILE_MODE = 0o600;
 
-export type ContentPart =
-  | { type: 'text'; text: string }
-  /** 添付（04-chat.md）。CLI ではまだ作らないが、読んだものは消さずに残す。 */
-  | { type: 'image' | 'file'; [key: string]: unknown };
+/** 添付（04-chat.md、07-data.md「添付」）。デスクトップの Chat で付ける。 */
+export type ContentPart = { type: 'text'; text: string } | ImagePart | FilePart;
 
 export type StoredToolCall = {
   id: string;
@@ -175,11 +182,45 @@ export type NewMessage = Omit<StoredMessage, 'id' | 'parentId' | 'meta'> & {
   meta?: Omit<MessageMeta, 'createdAt'>;
 };
 
-/** 本文の文字列。添付は印だけ出す。 */
+/** 本文の文字列（表示・検索・タイトル用）。添付は名前の印だけ出す。 */
 export function textOf(content: ContentPart[]): string {
   return content
-    .map((p) => (p.type === 'text' ? (p as { text: string }).text : `[添付: ${p.type}]`))
+    .map((p) =>
+      p.type === 'text'
+        ? p.text
+        : p.type === 'image'
+          ? imageMarker(partName(p))
+          : `[添付: ${partName(p)}]`,
+    )
     .join('');
+}
+
+/** モデルへ送る本文。テキスト系の添付は中身を埋め込み、画像は印を置く（実体は別に渡す）。 */
+export function apiTextOf(content: ContentPart[]): string {
+  const text = content
+    .filter((p) => p.type === 'text')
+    .map((p) => (p as { text: string }).text)
+    .join('');
+  const blocks = content.flatMap((p) => {
+    if (p.type === 'file' && typeof p.textExcerpt === 'string') return [renderFileForModel(p)];
+    if (p.type === 'image') return [imageMarker(partName(p))];
+    if (p.type === 'file') return [`[添付: ${partName(p)}]`];
+    return [];
+  });
+  return [text, ...blocks].filter((s) => s !== '').join('\n\n');
+}
+
+/** 送る画像の参照。 */
+export function imagesOf(
+  content: ContentPart[],
+): Array<{ mimeType: string; dataRef: string; name: string }> {
+  return content
+    .filter((p): p is ImagePart => p.type === 'image' && typeof p.dataRef === 'string')
+    .map((p) => ({ mimeType: p.mimeType, dataRef: p.dataRef, name: partName(p) }));
+}
+
+function partName(p: ImagePart | FilePart): string {
+  return typeof p.name === 'string' && p.name !== '' ? p.name : '名前のないファイル';
 }
 
 export class Conversation {
@@ -258,10 +299,52 @@ export class Conversation {
     this.header.activeLeafId = message.id;
     this.header.messageCount = this.messages.size;
     if (this.header.titleSource === 'auto' && this.header.title === '' && message.role === 'user') {
-      this.header.title = makeTitle(textOf(message.content));
+      // 添付の印は題に入れない。本文が無ければ添付の名前で
+      const plain = message.content
+        .filter((c) => c.type === 'text')
+        .map((c) => (c as { text: string }).text)
+        .join('');
+      this.header.title = makeTitle(plain.trim() !== '' ? plain : textOf(message.content));
     }
     await this.saveHeader();
     return message;
+  }
+
+  /**
+   * 添付を会話のフォルダへコピーし、メッセージに入れるパートを返す（07-data.md「添付」）。
+   * 付けられないもの（PDF・バイナリ・大きすぎる）は理由を添えて断る。
+   */
+  async saveAttachment(name: string, data: Uint8Array): Promise<ImagePart | FilePart> {
+    this.assertWritable();
+    const shown = cleanAttachmentName(name);
+    const c = classifyAttachment(shown, data);
+    if (c.kind === 'unsupported') throw new AkariError('attachment.unsupported', c.reason);
+    const dataRef = `${this.id}.files/${ulid()}.${c.ext}`;
+    const file = path.join(this.store.dir, dataRef);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, data, { mode: FILE_MODE });
+    return c.kind === 'image'
+      ? { type: 'image', mimeType: c.mimeType, dataRef, name: shown, bytes: c.bytes }
+      : {
+          type: 'file',
+          name: shown,
+          mimeType: c.mimeType,
+          dataRef,
+          bytes: c.bytes,
+          textExcerpt: c.textExcerpt,
+          truncated: c.truncated,
+        };
+  }
+
+  /** 添付の実体を読む。その会話の添付を指していなければ読まない。 */
+  async readAttachment(dataRef: string): Promise<Buffer> {
+    if (!isSafeDataRef(this.id, dataRef)) {
+      throw new AkariError(
+        'attachment.badRef',
+        `添付の参照が正しくありません: ${dataRef.slice(0, 80)}`,
+      );
+    }
+    return fs.readFile(path.join(this.store.dir, dataRef));
   }
 
   /** ある位置の子（同じ親を持つ兄弟）。作られた順。parentId が null なら先頭の発言たち。 */

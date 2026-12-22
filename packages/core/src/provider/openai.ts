@@ -600,7 +600,21 @@ export function buildRequestBody(
     model: req.model,
     stream: true,
     messages: req.messages.map((m) => {
-      const out: Record<string, unknown> = { role: m.role, content: m.content };
+      const images = (m.images ?? []).filter((i) => typeof i.data === 'string');
+      const out: Record<string, unknown> = {
+        role: m.role,
+        // 画像があるときだけ、本文を部品の並びにする（無ければ今までどおり文字列）
+        content:
+          images.length > 0
+            ? [
+                { type: 'text', text: m.content },
+                ...images.map((i) => ({
+                  type: 'image_url',
+                  image_url: { url: `data:${i.mimeType};base64,${i.data}` },
+                })),
+              ]
+            : m.content,
+      };
       if (m.toolCalls && m.toolCalls.length > 0) {
         out.tool_calls = m.toolCalls.map((c) => ({
           id: c.id,

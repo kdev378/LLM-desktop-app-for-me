@@ -1189,3 +1189,68 @@ test('web: 有効なら run でモデルに渡る（見出しに + Web）。無�
     m.close();
   }
 });
+
+test('デスクトップで画像を付けた会話を CLI で続けると、「画像を読める」の接続先だけに画像を送り、それ以外では送らなかったと本文に書く', async () => {
+  const { ConversationStore, loadConfig, saveConfig } = await import('@akari/core');
+  const own = await fs.mkdtemp(path.join(os.tmpdir(), 'akari-cli-img-'));
+  const bodies: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'm', object: 'model' }] }));
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      bodies.push(JSON.parse(body));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.end(chunk({ content: 'はい' }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  try {
+    const env = { AKARI_HOME: own };
+    await akari(
+      ['config', 'endpoints', 'add', '--name', 'img', '--url', url, '--model', 'm'],
+      undefined,
+      { env },
+    );
+    // デスクトップで作ったのと同じ形の会話（PNG の先頭の印だけの小さな画像）
+    const store = new ConversationStore(own);
+    const conv = await store.create({ kind: 'chat', workspace: null });
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const img = await conv.saveAttachment('写真.png', png);
+    await conv.append({ role: 'user', content: [{ type: 'text', text: 'これは何？' }, img] });
+    await conv.append({ role: 'assistant', content: [{ type: 'text', text: '花です' }] });
+
+    // 「分からない」（既定）: 画像は送らず、そう書く
+    let r = await akari(['chat', '--conversation', conv.id, '-p', '続き'], undefined, { env });
+    assert.equal(r.code, 0, r.stderr);
+    const first = bodies.at(-1)!.messages.find((m) => m.role === 'user')!;
+    assert.equal(
+      first.content,
+      'これは何？\n\n[画像: 写真.png（この接続先は「画像を読める」の設定でないため送っていません）]',
+    );
+
+    // 「読める」: 画像を data URL で送る
+    const { config } = await loadConfig(own);
+    config.endpoints[0]!.capabilities.vision = 'yes';
+    await saveConfig(config, own);
+    r = await akari(['chat', '--conversation', conv.id, '-p', 'もう一度'], undefined, { env });
+    assert.equal(r.code, 0, r.stderr);
+    const second = bodies.at(-1)!.messages.find((m) => m.role === 'user')!;
+    assert.deepEqual(second.content, [
+      { type: 'text', text: 'これは何？\n\n[画像: 写真.png]' },
+      {
+        type: 'image_url',
+        image_url: { url: `data:image/png;base64,${Buffer.from(png).toString('base64')}` },
+      },
+    ]);
+  } finally {
+    server.close();
+  }
+});

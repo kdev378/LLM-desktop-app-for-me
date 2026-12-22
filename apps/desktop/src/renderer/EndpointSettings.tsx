@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type {
+  VisionSetting,
   EndpointInput,
   EndpointView,
   KeyInput,
@@ -304,6 +305,7 @@ function EndpointForm(props: {
   const [baseUrl, setBaseUrl] = useState(ep?.baseUrl ?? '');
   const [model, setModel] = useState(ep?.defaultModel ?? '');
   const [timeoutSec, setTimeoutSec] = useState(String(ep?.timeoutSec ?? 300));
+  const [vision, setVision] = useState<VisionSetting>(ep?.vision ?? 'auto');
   const [keyMode, setKeyMode] = useState<KeyMode>(ep ? 'keep' : 'none');
   const [keyValue, setKeyValue] = useState('');
   const [keyEnv, setKeyEnv] = useState(ep?.key.kind === 'env' ? ep.key.varName : '');
@@ -358,6 +360,7 @@ function EndpointForm(props: {
       defaultModel: model.trim() === '' ? null : model.trim(),
       timeoutSec: Number.isInteger(seconds) ? seconds : -1,
       key: keyInput(),
+      vision,
     };
     setSaving(true);
     setError(null);
@@ -536,6 +539,22 @@ function EndpointForm(props: {
           ) : null}
           {modelsError ? <Banner kind="error" error={modelsError} /> : null}
         </div>
+      </div>
+
+      <div className="field">
+        <label htmlFor={`${idBase}-vision`}>画像を読めるか</label>
+        <select
+          id={`${idBase}-vision`}
+          value={vision}
+          onChange={(e) => setVision(e.target.value as VisionSetting)}
+        >
+          <option value="auto">分からない</option>
+          <option value="yes">読める</option>
+          <option value="no">読めない</option>
+        </select>
+        <p className="settings-hint">
+          「読める」にすると、会話に画像を付けられます。読めないモデルに画像を送っても、適当に答えることがあるため、自動では調べません。
+        </p>
       </div>
 
       <details className="field">

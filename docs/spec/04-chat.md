@@ -44,8 +44,10 @@ type ToolCallRecord = {
 
 type ContentPart =
   | { type: "text"; text: string }
-  | { type: "image"; mimeType: string; dataRef: string }  // 会話ディレクトリ内の相対パス
-  | { type: "file"; name: string; mimeType: string; dataRef: string; textExcerpt?: string };
+  | { type: "image"; mimeType: string; dataRef: string; name: string; bytes: number }
+  | { type: "file"; name: string; mimeType: string; dataRef: string; bytes: number;
+      textExcerpt: string; truncated: boolean };
+// dataRef と送り方の規則は 07-data.md「添付」（2026-12-23 に name・bytes・truncated を足して決めた）
 ```
 
 ## 枝（分岐）
@@ -138,12 +140,21 @@ type RunSummary = {
 
 | 種別 | 扱い |
 |---|---|
-| テキスト系（`.txt` `.md` `.json` `.csv` ソースコード等） | 中身を読み、`text` パートとしてファイル名付きで埋め込む。上限 256KB、超過分は末尾を省略して明記 |
-| 画像（`.png` `.jpg` `.webp` `.gif`） | `vision: yes` の接続先でのみ添付可。それ以外では添付時に「この接続先は画像に対応していません」と出す |
+| テキスト系（`.txt` `.md` `.json` `.csv` ソースコード等） | `file` パートとして持ち、送るときにファイル名付きで本文に埋め込む。上限 256KB、超過分は末尾を省略して明記 |
+| 画像（`.png` `.jpg` `.webp` `.gif`） | `vision: yes`（設定の「画像を読める」）の接続先でのみ添付可。「読めない」なら付けられないと出し、「分からない」ならその設定へ案内する |
 | PDF | v1 では非対応。ドロップ時に「未対応」と表示する（黙って無視しない） |
 | その他バイナリ | 非対応。同上 |
 
 添付の実体は `conversations/<id>.files/` へコピーする。元ファイルを後で消しても会話が壊れないようにする。
+
+細部（2026-12-23、P7e）:
+- テキスト系かどうかは拡張子ではなく中身で決める（NUL を含まず UTF-8 として読める）。画像は先頭のバイトで形式を確かめる
+  （拡張子が `.png` でも中身が違えば受け付けない）。PDF は先頭の `%PDF` で見分けて「未対応」と出す
+- 上限: 1つの発言に10個、1つのファイルは 10MB まで（テキスト系も同じ。送るのは先頭 256KB）
+- 付け方: 入力欄の添付ボタン、入力欄へのドラッグ＆ドロップ、画像の貼り付け。付けた添付は送る前に外せる
+- 画像を読めない接続先へ切り替えた後に、画像の入った会話を続けたら、画像は送らず本文に
+  「[画像: 名前（この接続先は「画像を読める」の設定でないため送っていません）]」と書く。黙って落とさない
+- 文脈の量の概算に画像は数えない（形式ごとに数え方が違い、当てにならないため）。サーバが数を返せばそれが出る
 
 ## トークン数の表示
 

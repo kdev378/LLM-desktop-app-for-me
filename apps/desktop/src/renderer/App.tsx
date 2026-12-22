@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppInfo,
+  AttachmentInput,
   ChatEvent,
   ConversationSummary,
   ConversationView,
@@ -227,10 +228,14 @@ export function App() {
   );
 
   const send = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, attachments: AttachmentInput[] = []): Promise<boolean> => {
       setSending(true);
       setSendError(null);
-      const r = await akari.send({ conversationId: selectedRef.current, text });
+      const r = await akari.send({
+        conversationId: selectedRef.current,
+        text,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
       setSending(false);
       if (!r.ok) {
         setSendError(r.error);
@@ -422,6 +427,10 @@ export function App() {
             sending={sending}
             onSend={send}
             onStop={stop}
+            onOpenEndpointSettings={() => {
+              setSettingsSection('endpoints');
+              setScreen('settings');
+            }}
             actions={{ ...actions, busy: currentRun !== null || sending }}
           />
         )}

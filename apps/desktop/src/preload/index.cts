@@ -33,6 +33,8 @@ const CH: typeof ChannelList = {
   listTrash: 'akari:trash:list',
   restoreConversation: 'akari:trash:restore',
   emptyTrash: 'akari:trash:empty',
+  checkAttachment: 'akari:attachments:check',
+  readAttachment: 'akari:attachments:read',
   chatEvent: 'akari:chat-event',
   settings: 'akari:settings:get',
   addEndpoint: 'akari:settings:endpoint-add',
@@ -88,6 +90,7 @@ const endpointInput = (i: EndpointInput): EndpointInput => ({
   defaultModel: i.defaultModel,
   timeoutSec: i.timeoutSec,
   key: keyInput(i.key),
+  vision: i.vision,
 });
 
 const api: AkariApi = {
@@ -99,8 +102,21 @@ const api: AkariApi = {
   listTrash: () => ipcRenderer.invoke(CH.listTrash),
   restoreConversation: (id) => ipcRenderer.invoke(CH.restoreConversation, id),
   emptyTrash: (confirm) => ipcRenderer.invoke(CH.emptyTrash, confirm),
+  checkAttachment: (input) =>
+    ipcRenderer.invoke(CH.checkAttachment, { name: input.name, data: input.data }),
+  readAttachment: (ref) =>
+    ipcRenderer.invoke(CH.readAttachment, {
+      conversationId: ref.conversationId,
+      dataRef: ref.dataRef,
+    }),
   send: (req) =>
-    ipcRenderer.invoke(CH.send, { conversationId: req.conversationId, text: req.text }),
+    ipcRenderer.invoke(CH.send, {
+      conversationId: req.conversationId,
+      text: req.text,
+      ...(req.attachments
+        ? { attachments: req.attachments.map((a) => ({ name: a.name, data: a.data })) }
+        : {}),
+    }),
   stop: (runId) => ipcRenderer.invoke(CH.stop, runId),
   // 渡す項目を決めて写す（画面から余計なものを渡さない）
   editMessage: (req) =>
