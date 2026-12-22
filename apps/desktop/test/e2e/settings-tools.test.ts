@@ -167,7 +167,12 @@ test('Web: 有効にするには何がどこへ送られるかを見せて同意
       env: { ...process.env, AKARI_HOME: home, NO_COLOR: '1' },
     }).catch((e: { stderr: string }) => e);
     const shown = (await box.locator('.consent-text p').allTextContents()).join('\n');
-    assert.ok(cli.stderr.startsWith(shown), `CLI の文:\n${cli.stderr}\n画面の文:\n${shown}`);
+    // Node 自身の警告（NODE_USE_ENV_PROXY=1 で起動時に出る。Akari からは止められない）は比べない
+    const cliText = cli.stderr
+      .split('\n')
+      .filter((l) => !/^\(node:\d+\) /.test(l) && !/^\(Use `node --trace-warnings/.test(l))
+      .join('\n');
+    assert.ok(cliText.startsWith(shown), `CLI の文:\n${cliText}\n画面の文:\n${shown}`);
 
     await box.getByRole('button', { name: 'やめる' }).click();
     assert.equal((await loadConfig(home)).config.web.enabled, false);

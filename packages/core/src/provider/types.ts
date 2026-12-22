@@ -14,6 +14,11 @@ export type ChatMessage = {
   toolCallId?: string;
   /** role:'tool' のとき、ツール名（一部サーバが要求する） */
   name?: string;
+  /**
+   * assistant の思考。既定では送らない。履歴の思考を求める接続先（IFM の K2 など）にだけ、
+   * 求められてから `reasoning_content` として載せる（docs/spec/02-provider.md「履歴の思考」）。
+   */
+  reasoning?: string;
 };
 
 export type ToolCallRequest = {

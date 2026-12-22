@@ -676,3 +676,14 @@ test('「続ける」の途中で落ちても、書き足した分までが同�
   assert.equal(thread[1]!.meta.interrupted, 'process-exit');
   assert.ok(opened.problems.some((p) => /続ける/.test(p.message)));
 });
+
+test('保存した思考は、本文に混ぜずに reasoning として持たせる（載せるかは接続先しだい）', () => {
+  const api = toApiMessages([
+    msg({ role: 'user', content: text('一') }),
+    msg({ role: 'assistant', content: text('答え'), reasoning: '考えたこと' }),
+    msg({ role: 'user', content: text('二') }),
+  ]);
+  const a = api.find((m) => m.role === 'assistant')!;
+  assert.equal(a.content, '答え');
+  assert.equal(a.reasoning, '考えたこと');
+});

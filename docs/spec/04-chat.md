@@ -12,7 +12,7 @@ type Message = {
   parentId: string | null;    // 枝構造。null は会話の先頭
   role: "user" | "assistant" | "tool";   // system は保存しない（毎回作り直す）
   content: ContentPart[];
-  reasoning?: string;         // 思考出力を返すモデル用。本文と混ぜない。保存するが、モデルへは送り返さない
+  reasoning?: string;         // 思考出力を返すモデル用。本文と混ぜない。保存する。モデルへ送り返すのは、接続先が求めたときだけ（02-provider.md「履歴の思考」）
   toolCalls?: ToolCallRecord[]; // role:"assistant" のとき
   // role:"tool" のとき
   toolCallId?: string;

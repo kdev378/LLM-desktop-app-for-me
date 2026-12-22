@@ -45,6 +45,19 @@ after(() => {
   mock?.kill();
 });
 
+/**
+ * 標準エラーから Node 自身の警告（`(node:123) [CODE] Warning: …` と続く案内の行）を除く。
+ * NODE_USE_ENV_PROXY=1 の環境では Node が起動の時点で「EnvHttpProxyAgent is experimental」を出し、
+ * Akari からは止められない（2026-12-23 の検証で判明）。Akari 自身が出す行は、これまでどおり厳しく見る。
+ */
+function akariStderr(stderr: string): string {
+  return stderr
+    .split('\n')
+    .filter((l) => !/^\(node:\d+\) /.test(l) && !/^\(Use `node --trace-warnings/.test(l))
+    .join('\n')
+    .trim();
+}
+
 function akari(
   args: string[],
   input?: string,
@@ -124,7 +137,7 @@ test('--json は標準出力がすべてNDJSONで、標準エラーに人向け�
   for (const line of lines) JSON.parse(line); // 全行がJSONとして読めること
   assert.equal(lines[0] && (JSON.parse(lines[0]) as { type: string }).type, 'start');
   assert.equal((JSON.parse(lines.at(-1)!) as { type: string }).type, 'finish');
-  assert.equal(r.stderr.trim(), '');
+  assert.equal(akariStderr(r.stderr), '');
 });
 
 test('機能判定が結果を保存する', async () => {
@@ -551,7 +564,7 @@ test('--json のエージェント実行は全行がNDJSONで、run-end で終�
       assert.equal(events[0]!.type, 'run-start');
       assert.equal(events.at(-1)!.type, 'run-end');
       assert.ok(events.some((e) => e.type === 'tool-result'));
-      assert.equal(r.stderr.trim(), '');
+      assert.equal(akariStderr(r.stderr), '');
     },
   );
 });

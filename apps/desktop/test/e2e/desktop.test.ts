@@ -422,8 +422,9 @@ test('起動して会話しても、アプリが自分から外へ通信しな�
     HTTP_PROXY: proxy.url,
     https_proxy: proxy.url,
     http_proxy: proxy.url,
-    NO_PROXY: '',
-    no_proxy: '',
+    // 手元の模擬サーバだけは代理を通さない（NODE_USE_ENV_PROXY=1 の環境では、メインの通信も代理に乗るため）
+    NO_PROXY: '127.0.0.1,localhost',
+    no_proxy: '127.0.0.1,localhost',
   });
   try {
     await sendMessage(page, 'やあ');

@@ -425,3 +425,69 @@ test('判定がエラーで「判定できない」になったら、覚えず�
   assert.equal('modelCapability' in r ? r.modelCapability : undefined, undefined);
   assert.match(r.notes.join('\n'), /次回に判定し直します/);
 });
+
+test('履歴の思考を求める接続先（IFM の K2）には、求められてから思考を付けて送り直し、以後も付ける', async () => {
+  const s = await startFakeServer({
+    kind: 'requireReasoningReplay',
+    then: { kind: 'text', chunks: ['あかり1223'] },
+  });
+  const p = createProvider(endpoint(s.url));
+  const history = {
+    model: 'test-model',
+    messages: [
+      { role: 'user' as const, content: '合言葉は？' },
+      { role: 'assistant' as const, content: 'あかり1223', reasoning: '覚えている合言葉を返す' },
+      { role: 'user' as const, content: 'もう一度' },
+      { role: 'assistant' as const, content: 'あかり1223' },
+      { role: 'user' as const, content: 'さらにもう一度' },
+    ],
+  };
+  const first = await collect(p.chat(history));
+  assert.equal(
+    first.find((e) => e.type === 'error'),
+    undefined,
+    '失敗で終わらない',
+  );
+  assert.ok(first.some((e) => e.type === 'notice' && /思考も一緒に送る/.test(String(e.message))));
+  assert.equal(
+    first
+      .filter((e) => e.type === 'text-delta')
+      .map((e) => e.text)
+      .join(''),
+    'あかり1223',
+  );
+  const chats = s.requests.filter((r) => r.path.endsWith('/chat/completions'));
+  assert.equal(chats.length, 2);
+  const resent = (chats[1]!.body as { messages: Array<Record<string, unknown>> }).messages.filter(
+    (m) => m.role === 'assistant',
+  );
+  assert.deepEqual(
+    resent.map((m) => m.reasoning_content),
+    ['覚えている合言葉を返す', ''],
+    '思考の無い応答には空文字',
+  );
+  // 2回目からは最初から付ける（422 を挟まない）
+  const second = await collect(p.chat(history));
+  assert.equal(second.filter((e) => e.type === 'notice').length, 0);
+  assert.equal(s.requests.filter((r) => r.path.endsWith('/chat/completions')).length, 3);
+  await s.close();
+});
+
+test('求められなければ、履歴の思考は送らない（入力の reasoning_content を断るサーバがある）', async () => {
+  const s = await startFakeServer({ kind: 'text', chunks: ['ok'] });
+  await collect(
+    createProvider(endpoint(s.url)).chat({
+      model: 'test-model',
+      messages: [
+        { role: 'user', content: 'a' },
+        { role: 'assistant', content: 'b', reasoning: '思考' },
+        { role: 'user', content: 'c' },
+      ],
+    }),
+  );
+  const body = s.requests.find((r) => r.path.endsWith('/chat/completions'))!.body as {
+    messages: Array<Record<string, unknown>>;
+  };
+  assert.ok(body.messages.every((m) => !('reasoning_content' in m) && !('reasoning' in m)));
+  await s.close();
+});

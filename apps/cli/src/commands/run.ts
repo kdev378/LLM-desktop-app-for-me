@@ -321,8 +321,12 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
                 for (const f of ev.changedFiles) out(c.dim(`  ${f}`));
                 out(c.dim(`元に戻すには: akari undo --run ${session.runId}`));
               }
-              if (ev.error)
+              if (ev.error) {
                 out(c.red(`エラー: ${typeof ev.error === 'string' ? ev.error : ev.error.message}`));
+                // サーバが返した理由を見せる（「詳細を確認してください」だけでは何もできない）
+                if (typeof ev.error !== 'string' && ev.error.bodyExcerpt)
+                  out(c.gray(`  サーバの応答: ${ev.error.bodyExcerpt.slice(0, 500)}`));
+              }
               if (conversation.target && !ctx.quiet)
                 out(c.dim(`続けるには: akari run -c "…"  （会話 ${conversation.target.id}）`));
             }

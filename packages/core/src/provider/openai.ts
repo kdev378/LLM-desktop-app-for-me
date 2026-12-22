@@ -43,6 +43,13 @@ const OPTIONAL_PARAMS = [
   'chat_template_kwargs',
 ] as const satisfies readonly OptionalParam[];
 
+/** 400/422 の本文が「履歴の応答に思考を付けて」と言っているか。 */
+function asksForReasoningReplay(body: string): boolean {
+  return (
+    /thinking|reasoning/i.test(body) && /assistant/i.test(body) && /history|multi-?turn/i.test(body)
+  );
+}
+
 /** 落としたときに何が効かなくなるかを、利用者の言葉で言う。 */
 function describeDropped(name: OptionalParam): string {
   if (name === 'stream_options') return 'トークン数の報告が出なくなります';
@@ -69,6 +76,8 @@ class OpenAiCompatibleProvider implements Provider {
   private readonly listTimeoutMs: number;
   /** この接続先が理解しなかった任意パラメータ。 */
   private readonly dropped = new Set<OptionalParam>();
+  /** この接続先が、履歴の応答に思考を付けるよう求めた。 */
+  private replayReasoning = false;
 
   constructor(endpoint: ResolvedEndpoint, opts: ProviderOptions) {
     this.listTimeoutMs = opts.listTimeoutMs ?? LIST_TIMEOUT_MS;
@@ -228,9 +237,9 @@ class OpenAiCompatibleProvider implements Provider {
   ): AsyncGenerator<ChatEvent, void, void> {
     // 一度断られた任意パラメータは、この接続先では以後送らない（毎回 400 → 送り直し → 知らせ、を繰り返さない）
     const dropped = this.dropped;
-    // 落とせる数だけ再送の機会がある（+1 が最初の1回）。
-    for (let pass = 0; pass < OPTIONAL_PARAMS.length + 1; pass++) {
-      const body = buildRequestBody(req, true, dropped);
+    // 落とせる数だけ再送の機会がある（+1 が最初の1回、+1 が履歴の思考を載せての送り直し）。
+    for (let pass = 0; pass < OPTIONAL_PARAMS.length + 2; pass++) {
+      const body = buildRequestBody(req, true, dropped, { replayReasoning: this.replayReasoning });
       // 応答ヘッダまでと最初のトークンまでを、ひとつの持ち時間で見る。
       // 分けると「10秒で接続打ち切り」がモデルの読み込み待ちに当たってしまう。
       const timer = withTimeout(signal, this.ep.timeoutMs, { akari: 'first-token-timeout' });
@@ -259,6 +268,27 @@ class OpenAiCompatibleProvider implements Provider {
                 (name) => !dropped.has(name) && name in body && new RegExp(name, 'i').test(text),
               )
             : undefined;
+        // 履歴の応答に思考を付けるよう求められた（IFM の K2: "Add a supported thinking field to each
+        // assistant message in the multi-turn conversation history"）。以後この接続先では載せる
+        if (
+          !reject &&
+          !this.replayReasoning &&
+          (res.status === 400 || res.status === 422) &&
+          asksForReasoningReplay(text) &&
+          req.messages.some((m) => m.role === 'assistant')
+        ) {
+          this.replayReasoning = true;
+          this.log?.warn('provider.reasoningReplayRequested', {
+            endpointId: this.endpointId,
+            status: res.status,
+          });
+          yield {
+            type: 'notice',
+            message:
+              'この接続先は、前の応答の思考も一緒に送るよう求めました。以後は思考も送ります（送る量が増えます）。',
+          };
+          continue;
+        }
         if (reject) {
           this.log?.warn('provider.optionalParamRejected', {
             endpointId: this.endpointId,
@@ -564,6 +594,7 @@ export function buildRequestBody(
   req: ChatRequest,
   includeUsage: boolean,
   dropped: ReadonlySet<OptionalParam> = new Set(),
+  opts: { replayReasoning?: boolean } = {},
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: req.model,
@@ -579,6 +610,9 @@ export function buildRequestBody(
       }
       if (m.toolCallId) out.tool_call_id = m.toolCallId;
       if (m.name) out.name = m.name;
+      // 履歴の思考を求める接続先にだけ載せる。思考の無い応答には空文字を入れる（欠けていると断られる）。
+      // 既定で載せないのは、入力に reasoning_content があると断るサーバがあるため
+      if (opts.replayReasoning && m.role === 'assistant') out.reasoning_content = m.reasoning ?? '';
       return out;
     }),
   };

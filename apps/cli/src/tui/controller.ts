@@ -649,6 +649,8 @@ export class Controller {
             seg('✗ ', 'error'),
             seg(`エラー: ${typeof ev.error === 'string' ? ev.error : ev.error.message}`, 'error'),
           ]);
+          if (typeof ev.error !== 'string' && ev.error.bodyExcerpt)
+            lines.push(line(`  サーバの応答: ${ev.error.bodyExcerpt.slice(0, 500)}`, 'dim'));
         }
         this.pushLines(lines);
         this.lastRun = { runId: session.runId, changedFiles: ev.changedFiles };

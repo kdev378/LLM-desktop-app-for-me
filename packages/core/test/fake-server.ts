@@ -18,7 +18,9 @@ export type FakeBehavior =
   | { kind: 'cutOff'; chunks: string[] }
   /** 応答ヘッダを返すまで待つ。ローカルサーバがモデルを読み込んでいる間の挙動。 */
   | { kind: 'slowHeaders'; delayMs: number; then: FakeBehavior }
-  | { kind: 'hang' };
+  | { kind: 'hang' }
+  /** 履歴の assistant に reasoning_content が無ければ 422 を返す（IFM の K2 の挙動）。 */
+  | { kind: 'requireReasoningReplay'; then: FakeBehavior };
 
 export type FakeServer = {
   url: string;
@@ -122,6 +124,26 @@ function handleChat(
       res.writeHead(behavior.status, { 'content-type': 'application/json' });
       res.end(behavior.body);
       return;
+
+    case 'requireReasoningReplay': {
+      const msgs = ((body as { messages?: Array<Record<string, unknown>> })?.messages ?? []).filter(
+        (m) => m.role === 'assistant',
+      );
+      if (msgs.some((m) => typeof m.reasoning_content !== 'string')) {
+        res.writeHead(422, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: {
+              message:
+                'Add a supported thinking field to each assistant message in the multi-turn conversation history. See the multi-turn request guide: https://docs.ifm.ai/#/multi-turn',
+            },
+          }),
+        );
+        return;
+      }
+      handleChat(res, behavior.then, body, advance);
+      return;
+    }
 
     case 'rejectParam': {
       if (body && typeof body === 'object' && behavior.param in (body as object)) {

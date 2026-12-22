@@ -14,7 +14,7 @@ export type TranscriptEntry = {
   id: string;
   role: 'user' | 'assistant' | 'tool';
   text: string;
-  /** 思考の出力。持っておくが、モデルへは送り返さない。 */
+  /** 思考の出力。持っておく。送り返すのは接続先が求めたときだけ（provider が決める）。 */
   reasoning?: string;
   /** assistant が呼んだ道具。 */
   toolCalls?: RecordedToolCall[];
@@ -32,7 +32,7 @@ export type TranscriptEntry = {
 /**
  * 生の記録から、モデルへ送るメッセージを組み立てる（システムプロンプトは含めない）。
  *
- * - 思考出力は送らない
+ * - 思考出力は本文に混ぜない。`reasoning` として持たせ、載せるかは provider が決める
  * - 道具の結果は、呼ばれたときの形で再現する（本文ブロックなら利用者メッセージ、
  *   関数呼び出しなら role:"tool"）。今の接続先の方式とは関係ない
  * - 失敗した応答は送らない
@@ -101,6 +101,7 @@ export function buildApiMessages(
     out.push({
       role: 'assistant',
       content: m.text,
+      ...(m.reasoning ? { reasoning: m.reasoning } : {}),
       ...(native.length > 0
         ? {
             toolCalls: native.map((c) => ({
