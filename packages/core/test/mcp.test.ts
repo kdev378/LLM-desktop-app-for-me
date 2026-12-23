@@ -21,6 +21,9 @@ import {
   type McpServerConfig,
   type RunEvent,
   type ToolContext,
+  configSchema,
+  prepareAgentTools,
+  agentExtraTools,
 } from '../dist/index.js';
 import { fakeProvider, type Scripted } from './fake-provider.ts';
 
@@ -445,4 +448,40 @@ test('道具を渡さない実行には、MCP の道具も渡さない', async (
   } finally {
     await hub.close();
   }
+});
+
+test('実行の下ごしらえ（CLI・ハーネスAPI・デスクトップで共有）: 範囲と include に従ってつなぎ、知らせを集める', async () => {
+  const { root, home } = await dirs();
+  const config = configSchema.parse({
+    mcpServers: [server({ name: 'mock' }), server({ name: 'nope' }, false)],
+  });
+  const all = await prepareAgentTools({ config, root: home, scope: 'all', workspaceRoot: root });
+  try {
+    const names = agentExtraTools(all, 'all').map((t) => t.name);
+    assert.ok(
+      names.some((n) => n.startsWith('mcp__mock__')),
+      names.join(','),
+    );
+    // 同意していないサーバは起動せず、理由を知らせる（黙って飛ばさない）
+    assert.ok(all.notices.some((n) => n.level === 'warn' && n.message.includes('nope')));
+    // Web は無効なので渡さない。索引も無いので記憶の道具は無い
+    assert.deepEqual(all.webTools, []);
+    assert.equal(all.memoryTool, null);
+  } finally {
+    await all.close();
+  }
+  // 道具を渡さない実行ではつながない
+  const off = await prepareAgentTools({ config, root: home, scope: 'off', workspaceRoot: root });
+  assert.deepEqual(agentExtraTools(off, 'off'), []);
+  assert.deepEqual(off.notices, []);
+  // include で MCP を外せる（ハーネスAPI が道具を名前で指定されたとき）
+  const noMcp = await prepareAgentTools({
+    config,
+    root: home,
+    scope: 'all',
+    workspaceRoot: root,
+    include: { mcp: false },
+  });
+  assert.deepEqual(noMcp.mcp.tools, []);
+  await noMcp.close();
 });

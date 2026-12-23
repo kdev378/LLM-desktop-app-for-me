@@ -102,11 +102,7 @@ export async function connectMcp(ctx: CliContext, scope: ToolScope, cwd: string)
 
 /** MCP の知らせを標準エラーへ出す（--json でも出す。使えないサーバを黙って飛ばさない）。 */
 export function printMcpNotices(hub: McpHub): void {
-  for (const n of hub.notices) {
-    process.stderr.write(
-      (n.level === 'warn' ? c.yellow(`! ${n.message}`) : c.dim(n.message)) + '\n',
-    );
-  }
+  printNotices(hub.notices);
 }
 
 /**
@@ -138,8 +134,9 @@ export async function prepareCliWeb(
   return prepareWeb({ settings: ctx.config.web, scope, root: ctx.root });
 }
 
-export function printMemoryNotices(m: PreparedMemory): void {
-  for (const n of m.notices) {
+/** 下ごしらえの知らせを標準エラーへ出す（--json でも出す。使えないものを黙って飛ばさない）。 */
+export function printNotices(notices: Array<{ level: 'info' | 'warn'; message: string }>): void {
+  for (const n of notices) {
     process.stderr.write(
       (n.level === 'warn' ? c.yellow(`! ${n.message}`) : c.dim(n.message)) + '\n',
     );

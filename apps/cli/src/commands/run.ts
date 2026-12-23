@@ -3,6 +3,8 @@ import path from 'node:path';
 import {
   Workspace,
   Session,
+  prepareAgentTools,
+  agentExtraTools,
   MEMORY_SEARCH_TOOL_NAME,
   WEB_TOOL_NAMES,
   describeSandbox,
@@ -23,13 +25,8 @@ import { c, out, write, note, isInteractive, formatDuration } from '../term.js';
 import { ExitError, EXIT } from '../exit.js';
 import { chooseConversation } from '../conversation.js';
 import {
-  connectMcp,
   decideToolsMode,
-  mcpToolsFor,
-  printMcpNotices,
-  prepareCliMemory,
-  prepareCliWeb,
-  printMemoryNotices,
+  printNotices,
   resolvePermission,
   resolveToolsModeOption,
   toolNamesFor,
@@ -125,19 +122,20 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
     settings: { endpointId: endpoint.id, model },
   });
 
-  // MCP サーバは、この実行の間だけつなぐ（docs/spec/13-mcp.md「起動と生存」）
-  const mcp = await connectMcp(ctx, scope, workspace.root);
-  printMcpNotices(mcp);
-  // 索引があれば、変わったファイルだけ更新して memory_search を渡す（14-memory.md）
-  const memory = await prepareCliMemory(ctx, scope, workspace.root);
-  printMemoryNotices(memory);
-  // Web の道具（15-web.md）。有効にしていなければ渡さない
-  const web = await prepareCliWeb(ctx, scope);
-  printMemoryNotices({ tool: null, notices: web.notices, index: null });
+  // MCP（この実行の間だけつなぐ）・索引（変わったファイルだけ更新）・Web（有効なときだけ）。
+  // 下ごしらえは core にまとめ、ハーネスAPI・デスクトップと共有する（11-roadmap.md「P8 の設計」）
+  const prepared = await prepareAgentTools({
+    config: ctx.config,
+    root: ctx.root,
+    scope,
+    workspaceRoot: workspace.root,
+    logger: ctx.logger,
+  });
+  printNotices(prepared.notices);
   try {
     await runSession();
   } finally {
-    await mcp.close();
+    await prepared.close();
   }
 
   async function runSession(): Promise<void> {
@@ -163,11 +161,7 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
         : {}),
       permissionMode,
       toolNames,
-      extraTools: [
-        ...mcpToolsFor(mcp.tools, scope),
-        ...(memory.tool ? [memory.tool] : []),
-        ...web.tools,
-      ],
+      extraTools: agentExtraTools(prepared, scope),
       maxSteps,
       toolsMode: effectiveMode,
       sandbox: ctx.config.agent.sandbox,

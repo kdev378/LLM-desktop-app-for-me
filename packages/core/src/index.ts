@@ -236,6 +236,13 @@ export {
   type ToolScope,
   type ToolsModeDecision,
 } from './agent/setup.js';
+export { summarizeArgs, createBlockFilter } from './agent/display.js';
+export {
+  prepareAgentTools,
+  agentExtraTools,
+  type PreparedAgentTools,
+  type AgentToolNotice,
+} from './agent/prepare.js';
 export {
   Session,
   truncationGroups,

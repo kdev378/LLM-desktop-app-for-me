@@ -2,7 +2,6 @@ import {
   ALL_TOOL_NAMES,
   ChangeJournal,
   ConversationStore,
-  McpHub,
   Session,
   Workspace,
   createProvider,
@@ -13,11 +12,9 @@ import {
   isAkariError,
   isLikelyChatModel,
   loadConfig,
-  loadCredentials,
-  prepareMemory,
   MEMORY_SEARCH_TOOL_NAME,
   WEB_TOOL_NAMES,
-  prepareWeb,
+  prepareAgentTools,
   resolveEndpoint,
   saveConfig,
   toTranscript,
@@ -377,7 +374,7 @@ export class RunManager {
 
     let session: Session;
     // MCP サーバは、この実行の間だけつなぐ（13-mcp.md「起動と生存」）
-    let mcp = McpHub.empty();
+    let closeTools: () => Promise<void> = async () => undefined;
     try {
       const { config } = await loadConfig(this.opts.root);
       const endpoint = await resolveEndpoint(config, record.endpointId, this.opts.root);
@@ -407,38 +404,30 @@ export class RunManager {
       const conversation = await this.openConversation(record.conversationId!);
       const workspace = await Workspace.open(record.workspace, this.opts.root);
       const fresh = (await loadConfig(this.opts.root)).config;
-      // 道具を渡さない実行（tools: []）ではつながない。tools を指定したら、名前を挙げた MCP の道具だけ
-      if ((requested === null || requested.length > 0) && fresh.mcpServers.some((s) => s.enabled)) {
-        const { credentials } = await loadCredentials(this.opts.root);
-        mcp = await McpHub.connect(fresh.mcpServers, {
-          credentials,
-          logger: this.opts.logger,
-          cwd: workspace.root,
-        });
-        for (const n of mcp.notices) this.emit(runId, { type: 'notice', ...n });
-      }
-      // 索引（14-memory.md）。worktree では元のリポジトリの索引を読むだけ（その実行の変更は入っていない）
-      const memory =
-        requested === null || requested.includes(MEMORY_SEARCH_TOOL_NAME)
-          ? await prepareMemory({
-              dataRoot: this.opts.root,
-              indexRoot: record.worktree ? record.sourceWorkspace : workspace.root,
-              config: fresh,
-              autoUpdate: !record.worktree,
-              logger: this.opts.logger,
-            })
-          : { tool: null, notices: [] };
-      for (const n of memory.notices) this.emit(runId, { type: 'notice', ...n });
-      // Web の道具（15-web.md）。有効にしていなければ渡さない。tools を指定したら、名前を挙げたものだけ
-      const web =
-        requested === null || requested.some((t) => WEB_TOOL_NAMES.includes(t))
-          ? await prepareWeb({ settings: fresh.web, scope: 'all', root: this.opts.root })
-          : { tools: [], notices: [] };
-      for (const n of web.notices) this.emit(runId, { type: 'notice', ...n });
+      // MCP・索引・Web の下ごしらえは core（CLI・デスクトップと共有）。
+      // 道具を渡さない実行（tools: []）ではつながない。tools を指定したら、名前を挙げたものだけ。
+      // 索引は worktree では元のリポジトリのものを読むだけ（その実行の変更は入っていない）
+      const prepared = await prepareAgentTools({
+        config: fresh,
+        root: this.opts.root,
+        scope: 'all',
+        workspaceRoot: workspace.root,
+        indexRoot: record.worktree ? record.sourceWorkspace : workspace.root,
+        autoUpdateMemory: !record.worktree,
+        include: {
+          mcp: requested === null || requested.length > 0,
+          memory: requested === null || requested.includes(MEMORY_SEARCH_TOOL_NAME),
+          web: requested === null || requested.some((t) => WEB_TOOL_NAMES.includes(t)),
+        },
+        logger: this.opts.logger,
+      });
+      closeTools = prepared.close;
+      for (const n of prepared.notices) this.emit(runId, { type: 'notice', ...n });
+      const { mcp, memoryTool, webTools } = prepared;
       const mcpTools = [
         ...(requested === null ? mcp.tools : mcp.tools.filter((t) => requested.includes(t.name))),
-        ...(memory.tool && (requested === null || requested.length > 0) ? [memory.tool] : []),
-        ...(requested === null ? web.tools : web.tools.filter((t) => requested.includes(t.name))),
+        ...(memoryTool && (requested === null || requested.length > 0) ? [memoryTool] : []),
+        ...(requested === null ? webTools : webTools.filter((t) => requested.includes(t.name))),
       ];
       const missing = (requested ?? []).filter(
         (t) => t.startsWith('mcp__') && !mcpTools.some((m) => m.name === t),
@@ -491,7 +480,7 @@ export class RunManager {
           message: `実行が始まる前に失敗したため、届いていた追記 ${live.pendingMessages.length} 件はモデルへ渡していません。`,
         });
       }
-      await mcp.close();
+      await closeTools();
       await this.finish(record, 'failed', 'error', message);
       return;
     }
@@ -515,7 +504,7 @@ export class RunManager {
       for (const t of live.approvalTimers.values()) clearTimeout(t);
       live.approvalTimers.clear();
       live.session = null;
-      await mcp.close();
+      await closeTools();
     }
 
     // 実行が先に終わって渡らなかった追記は、続きとして新しく送る（黙って落とさない）
