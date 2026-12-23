@@ -150,7 +150,10 @@ test('切ったテキストの添付は、切ったことを本文に書く', as
   const file = await conv.saveAttachment('big.log', utf8('x'.repeat(300 * 1024)));
   await conv.append({ role: 'user', content: [file] });
   const [msg] = toApiMessages(conv.thread());
-  assert.match(msg!.content, /「big\.log」は長いため、先頭の 256 KB だけ送っています。以降は省きました/);
+  assert.match(
+    msg!.content,
+    /「big\.log」は長いため、先頭の 256 KB だけ送っています。以降は省きました/,
+  );
 });
 
 test('画像は送る直前に読む。読めない接続先・読めない実体では送らず、本文に書く', async () => {
@@ -259,7 +262,12 @@ test('上限は設定（attachments）で変えられる。範囲外の値は設
   assert.equal(text.kind === 'text' && text.textExcerpt.length, 1024);
   assert.equal(text.kind === 'text' && text.truncated, true);
 
-  for (const bad of [{ maxFileMB: 0 }, { maxFileMB: 101 }, { textLimitKB: 4097 }, { perMessage: 51 }]) {
+  for (const bad of [
+    { maxFileMB: 0 },
+    { maxFileMB: 101 },
+    { textLimitKB: 4097 },
+    { perMessage: 51 },
+  ]) {
     assert.equal(configSchema.safeParse({ attachments: bad }).success, false, JSON.stringify(bad));
   }
 });
