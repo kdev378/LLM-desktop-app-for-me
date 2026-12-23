@@ -12,9 +12,6 @@ import { akari, drafts } from './api';
 import { formatBytes } from './format';
 import { Banner } from './ChatView';
 
-/** 1つの発言に付けられる数（04-chat.md「添付」。メインでも確かめる）。 */
-const MAX_ATTACHMENTS = 10;
-
 type Pending = {
   key: string;
   name: string;
@@ -108,12 +105,6 @@ export function Composer({
     const found: Problem[] = [];
     const added: Pending[] = [];
     for (const file of files) {
-      if (attachmentsRef.current.length + added.length >= MAX_ATTACHMENTS) {
-        found.push({
-          message: `添付は1つの発言に ${MAX_ATTACHMENTS} 個までです。「${file.name}」は付けていません。`,
-        });
-        continue;
-      }
       let data: Uint8Array;
       try {
         data = new Uint8Array(await file.arrayBuffer());
@@ -128,6 +119,14 @@ export function Composer({
         continue;
       }
       const info = r.value;
+      // 数の上限は設定で変わるので、メインの答えで確かめる（送るときにもメインで確かめる）
+      if (attachmentsRef.current.length + added.length >= info.perMessage) {
+        found.push({
+          message: `添付は1つの発言に ${info.perMessage} 個までです。「${info.name}」は付けていません。`,
+          hint: '上限は設定の attachments.perMessage で変えられます。',
+        });
+        continue;
+      }
       if (info.kind === 'image' && info.vision !== 'yes') {
         found.push(
           info.vision === 'no'
@@ -263,7 +262,7 @@ export function Composer({
               <span className="attachment-name">{a.name}</span>
               <span className="attachment-size">
                 {formatBytes(a.bytes)}
-                {a.truncated ? '・先頭 256KB だけ送ります' : ''}
+                {a.truncated ? '・長いため先頭だけ送ります' : ''}
               </span>
               <button
                 type="button"

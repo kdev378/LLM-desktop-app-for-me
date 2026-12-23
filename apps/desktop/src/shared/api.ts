@@ -100,6 +100,8 @@ export type AttachmentInfo = {
   bytes: number;
   truncated: boolean;
   vision: VisionSetting;
+  /** 1つの発言に付けられる数（設定の attachments.perMessage）。 */
+  perMessage: number;
 };
 
 /** 接続先が画像を読めるか。auto は「分からない」（機能判定では調べない。利用者が選ぶ）。 */

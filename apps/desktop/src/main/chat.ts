@@ -15,7 +15,8 @@ import {
   ulid,
   classifyAttachment,
   cleanAttachmentName,
-  ATTACHMENT_LIMITS,
+  attachmentLimits,
+  type AttachmentLimits,
   type ChatMessage,
   type ContentPart,
   type FilePart,
@@ -271,12 +272,19 @@ export class ChatService {
     // 付けられるかを先に全部確かめる（途中で断って、空の会話や半端な添付を残さない）
     const { config } = await loadConfig(this.root);
     const vision = activeVision(config);
-    for (const a of attachments) checkAttachmentFor(a, vision);
+    const limits = attachmentLimits(config.attachments);
+    if (attachments.length > limits.perMessage) {
+      throw new UserFacingError({
+        message: `添付は1つの発言に ${limits.perMessage} 個までです。`,
+        hint: '上限は設定の attachments.perMessage で変えられます。',
+      });
+    }
+    for (const a of attachments) checkAttachmentFor(a, vision, limits);
     const p = await this.prepare(req.conversationId);
     const { conv } = p;
     const parts: ContentPart[] = text.trim() === '' ? [] : [{ type: 'text', text }];
     try {
-      for (const a of attachments) parts.push(await conv.saveAttachment(a.name, a.data));
+      for (const a of attachments) parts.push(await conv.saveAttachment(a.name, a.data, limits));
     } catch (err) {
       throw new UserFacingError(toUiError(err));
     }
@@ -306,15 +314,17 @@ export class ChatService {
   async checkAttachment(input: AttachmentInput): Promise<AttachmentInfo> {
     const { config } = await loadConfig(this.root);
     const vision = activeVision(config);
+    const limits = attachmentLimits(config.attachments);
     const name = cleanAttachmentName(input.name);
-    const c = classifyAttachment(name, input.data);
-    if (c.kind === 'unsupported') throw new UserFacingError({ message: c.reason });
+    const c = classifyAttachment(name, input.data, limits);
+    if (c.kind === 'unsupported') throw new UserFacingError(unsupportedError(c.reason));
     return {
       kind: c.kind,
       name,
       bytes: c.bytes,
       truncated: c.kind === 'text' && c.truncated,
       vision,
+      perMessage: limits.perMessage,
     };
   }
 
@@ -885,10 +895,21 @@ function activeVision(
 }
 
 /** 送る前の確かめ。画面でも確かめているが、画面を通さずに頼まれても同じに断る。 */
-function checkAttachmentFor(a: AttachmentInput, vision: 'auto' | 'yes' | 'no'): void {
-  const c = classifyAttachment(cleanAttachmentName(a.name), a.data);
-  if (c.kind === 'unsupported') throw new UserFacingError({ message: c.reason });
+function checkAttachmentFor(
+  a: AttachmentInput,
+  vision: 'auto' | 'yes' | 'no',
+  limits: AttachmentLimits,
+): void {
+  const c = classifyAttachment(cleanAttachmentName(a.name), a.data, limits);
+  if (c.kind === 'unsupported') throw new UserFacingError(unsupportedError(c.reason));
   if (c.kind === 'image' && vision !== 'yes') throw new UserFacingError(visionError(vision));
+}
+
+/** 付けられない理由。大きすぎるときだけ、上限を変えられる場所を添える。 */
+function unsupportedError(reason: string): UiError {
+  return /上限/.test(reason)
+    ? { message: reason, hint: '上限は設定の attachments.maxFileMB で変えられます（最大 100MB）。' }
+    : { message: reason };
 }
 
 export function visionError(vision: 'auto' | 'no'): UiError {

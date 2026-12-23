@@ -14,6 +14,7 @@ import {
   imageMarker,
   isSafeDataRef,
   renderFileForModel,
+  type AttachmentLimits,
   type FilePart,
   type ImagePart,
 } from './attachments.js';
@@ -314,10 +315,14 @@ export class Conversation {
    * 添付を会話のフォルダへコピーし、メッセージに入れるパートを返す（07-data.md「添付」）。
    * 付けられないもの（PDF・バイナリ・大きすぎる）は理由を添えて断る。
    */
-  async saveAttachment(name: string, data: Uint8Array): Promise<ImagePart | FilePart> {
+  async saveAttachment(
+    name: string,
+    data: Uint8Array,
+    limits?: AttachmentLimits,
+  ): Promise<ImagePart | FilePart> {
     this.assertWritable();
     const shown = cleanAttachmentName(name);
-    const c = classifyAttachment(shown, data);
+    const c = classifyAttachment(shown, data, limits);
     if (c.kind === 'unsupported') throw new AkariError('attachment.unsupported', c.reason);
     const dataRef = `${this.id}.files/${ulid()}.${c.ext}`;
     const file = path.join(this.store.dir, dataRef);

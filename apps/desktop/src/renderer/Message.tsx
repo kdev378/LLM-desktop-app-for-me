@@ -151,7 +151,7 @@ function Attachment({
       <span className="attachment-name">{attachment.name}</span>
       <span className="attachment-size">
         {formatBytes(attachment.bytes)}
-        {attachment.truncated ? '・先頭 256KB だけ送りました' : ''}
+        {attachment.truncated ? '・長いため先頭だけ送りました' : ''}
         {failed ? '・画像を読めませんでした' : ''}
       </span>
     </li>

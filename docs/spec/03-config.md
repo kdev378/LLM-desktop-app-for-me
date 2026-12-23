@@ -89,6 +89,9 @@
 | `agent.gitTools.allowPush` | 真偽 | `false` | git | `enabled` だけでは push できない。別の許可 |
 | `agent.gitTools.allowedRemotes` | 文字列配列 | `[]` | git | push を許すリモート名。空なら push 不可 |
 | `agent.gitTools.allowedBranches` | 文字列配列 | `[]` | git | push を許すブランチのパターン。空なら push 不可 |
+| `attachments.maxFileMB` | 1〜100 | `10` | デスクトップの会話 | 添付1つの大きさの上限（MB）。画像は丸ごと送るので、大きいほど送る量も増える（`04-chat.md`「添付」） |
+| `attachments.textLimitKB` | 1〜4096 | `256` | 同上 | テキスト系の添付で本文に入れて送る量（KB）。超えた分は省き、省いたと書く |
+| `attachments.perMessage` | 1〜50 | `10` | 同上 | 1つの発言に付けられる数 |
 | `ui.theme` | `light` / `dark` / `system` | `system` | 画面 | — |
 | `ui.style` | `modern` / `classic` | `modern` | 画面 | 見た目の系統（`08-ui.md`） |
 | `ui.density` | `comfortable` / `compact` | `comfortable` | 画面 | 行間と余白 |

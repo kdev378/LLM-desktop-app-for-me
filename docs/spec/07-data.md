@@ -116,8 +116,8 @@ type FilePart = {
   mimeType: string;    // テキスト系だけ。"text/plain" など
   dataRef: string;
   bytes: number;
-  textExcerpt: string; // モデルへ送る中身。先頭 256KB まで（UTF-8 のバイトで数え、文字の途中では切らない）
-  truncated: boolean;  // 256KB を超えて省いたか
+  textExcerpt: string; // モデルへ送る中身。先頭 256KB まで（既定。設定 attachments.textLimitKB。UTF-8 のバイトで数え、文字の途中では切らない）
+  truncated: boolean;  // 上限を超えて省いたか
 };
 ```
 

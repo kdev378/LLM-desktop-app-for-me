@@ -1,4 +1,5 @@
 import { sliceBytes } from '../agent/prompt.js';
+import type { AttachmentSettings } from '../config/schema.js';
 
 /**
  * 会話の添付（docs/spec/07-data.md「添付」、04-chat.md「添付」）。
@@ -27,14 +28,31 @@ export type FilePart = {
   truncated: boolean;
 };
 
-export const ATTACHMENT_LIMITS = {
+/** 添付の上限（バイトに直したもの）。設定の attachments から作る（03-config.md）。 */
+export type AttachmentLimits = {
   /** 1つの発言に付けられる数。 */
-  perMessage: 10,
+  perMessage: number;
   /** 1つのファイルの大きさ。 */
-  maxBytes: 10 * 1024 * 1024,
+  maxBytes: number;
   /** テキスト系で送る量。 */
+  textExcerptBytes: number;
+};
+
+/** 設定が無いときの上限（設定の既定と同じ値）。 */
+export const ATTACHMENT_LIMITS: AttachmentLimits = {
+  perMessage: 10,
+  maxBytes: 10 * 1024 * 1024,
   textExcerptBytes: 256 * 1024,
-} as const;
+};
+
+/** 設定（MB / KB）から上限を作る。 */
+export function attachmentLimits(s: AttachmentSettings): AttachmentLimits {
+  return {
+    perMessage: s.perMessage,
+    maxBytes: s.maxFileMB * 1024 * 1024,
+    textExcerptBytes: s.textLimitKB * 1024,
+  };
+}
 
 export type AttachmentClass =
   | { kind: 'image'; mimeType: ImageMime; ext: string; bytes: number }
@@ -84,11 +102,15 @@ export function formatBytes(n: number): string {
 }
 
 /** 名前と中身から、付けられるか・何として付けるかを決める。 */
-export function classifyAttachment(name: string, data: Uint8Array): AttachmentClass {
-  if (data.length > ATTACHMENT_LIMITS.maxBytes) {
+export function classifyAttachment(
+  name: string,
+  data: Uint8Array,
+  limits: AttachmentLimits = ATTACHMENT_LIMITS,
+): AttachmentClass {
+  if (data.length > limits.maxBytes) {
     return {
       kind: 'unsupported',
-      reason: `「${name}」は ${formatBytes(data.length)} あり、上限（${formatBytes(ATTACHMENT_LIMITS.maxBytes)}）を超えています。`,
+      reason: `「${name}」は ${formatBytes(data.length)} あり、上限（${formatBytes(limits.maxBytes)}）を超えています。`,
     };
   }
   const image = IMAGE_SIGNATURES.find((s) => s.test(data));
@@ -118,7 +140,7 @@ export function classifyAttachment(name: string, data: Uint8Array): AttachmentCl
     };
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  const excerpt = sliceBytes(text, ATTACHMENT_LIMITS.textExcerptBytes);
+  const excerpt = sliceBytes(text, limits.textExcerptBytes);
   return {
     kind: 'text',
     mimeType: 'text/plain',
@@ -161,7 +183,8 @@ export function renderFileForModel(part: FilePart): string {
   return (
     `<<<添付ファイル: ${part.name}>>>\n${part.textExcerpt}\n<<<ここまで: ${part.name}>>>` +
     (part.truncated
-      ? `\n（${formatBytes(ATTACHMENT_LIMITS.textExcerptBytes)} を超えるため、「${part.name}」の以降を省きました）`
+      ? // 上限は設定で変わるので、実際に送った量を書く
+        `\n（「${part.name}」は長いため、先頭の ${formatBytes(new TextEncoder().encode(part.textExcerpt).length)} だけ送っています。以降は省きました）`
       : '')
   );
 }

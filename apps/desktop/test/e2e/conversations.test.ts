@@ -44,7 +44,19 @@ test('検索で探せ、ゴミ箱へ移すと一覧から消え、設定のゴ�
     await page.locator('.composer textarea').click();
     await page.keyboard.press('Control+k');
     const box = page.getByRole('searchbox', { name: '会話を探す' });
-    assert.equal(await box.evaluate((el) => el === document.activeElement), true);
+    // 焦点は次の描画で移る（App.tsx の requestAnimationFrame）。その前に見ると、重いときに外れる
+    await box.evaluate(
+      (el) =>
+        new Promise<void>((resolve, reject) => {
+          const end = Date.now() + 5000;
+          const check = () => {
+            if (el === document.activeElement) resolve();
+            else if (Date.now() > end) reject(new Error('Ctrl+K で検索欄に焦点が移らない'));
+            else requestAnimationFrame(check);
+          };
+          check();
+        }),
+    );
     await box.fill('api');
     await page.getByRole('heading', { name: '検索結果 1 件' }).waitFor();
     await row(page, 'ＡＰＩの使い方').locator('.convitem-snippet').waitFor();

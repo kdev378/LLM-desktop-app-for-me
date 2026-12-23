@@ -209,3 +209,45 @@ test('PDF とバイナリは理由を出して断る。画像は「画像を読�
     await app.close();
   }
 });
+
+test('上限は設定（attachments）で変えられ、開き直さなくても次に付けるものから効く', async () => {
+  const server = await startFakeServer();
+  servers.push(server);
+  const home = await makeHome({ baseUrl: server.url, defaultModel: 'fake-model' });
+  const { app, page } = await launch(home);
+  try {
+    const big = Buffer.alloc(2 * 1024 * 1024, 0x61); // 2MB のテキスト
+    await fileInput(page).setInputFiles([
+      { name: '大きい.txt', mimeType: 'text/plain', buffer: big },
+    ]);
+    await chips(page).first().waitFor();
+    await chips(page).first().getByText('長いため先頭だけ送ります').waitFor();
+    await page.getByRole('button', { name: '「大きい.txt」を外す' }).click();
+
+    // 1MB・1個までにする（akari config set attachments.maxFileMB 1 と同じ）
+    const { config } = await loadConfig(home);
+    config.attachments.maxFileMB = 1;
+    config.attachments.perMessage = 1;
+    await saveConfig(config, home);
+
+    await fileInput(page).setInputFiles([
+      { name: '大きい.txt', mimeType: 'text/plain', buffer: big },
+    ]);
+    const problems = page.locator('.composer-problems');
+    await problems
+      .getByText(/「大きい\.txt」は 2\.0 MB あり、上限（1\.0 MB）を超えています/)
+      .waitFor();
+    await problems.getByText(/attachments\.maxFileMB で変えられます/).waitFor();
+
+    await fileInput(page).setInputFiles([
+      { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') },
+      { name: 'b.txt', mimeType: 'text/plain', buffer: Buffer.from('b') },
+    ]);
+    await problems
+      .getByText('添付は1つの発言に 1 個までです。「b.txt」は付けていません。')
+      .waitFor();
+    assert.equal(await chips(page).count(), 1);
+  } finally {
+    await app.close();
+  }
+});

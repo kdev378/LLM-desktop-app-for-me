@@ -14,7 +14,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
-import { akariHome, createLogger, loadConfig, ATTACHMENT_LIMITS, type Logger } from '@akari/core';
+import { akariHome, createLogger, loadConfig, type Logger } from '@akari/core';
 import {
   CHANNELS,
   type ChatEvent,
@@ -374,22 +374,27 @@ function asSendRequest(raw: unknown): SendRequest {
   const text = asString(r.text, 1_000_000);
   if (r.attachments === undefined) return { conversationId, text };
   if (!Array.isArray(r.attachments)) throw new Error('引数の形が正しくありません。');
-  if (r.attachments.length > ATTACHMENT_LIMITS.perMessage) {
+  // 設定で許せる最大を超えるものは、形の段階で断る（設定どおりの上限は chat.ts で確かめる）
+  if (r.attachments.length > IPC_MAX_ATTACHMENTS) {
     throw new UserFacingError({
-      message: `添付は1つの発言に ${ATTACHMENT_LIMITS.perMessage} 個までです。`,
+      message: `添付は1つの発言に ${IPC_MAX_ATTACHMENTS} 個までです。`,
     });
   }
   return { conversationId, text, attachments: r.attachments.map(asAttachment) };
 }
 
-/** 添付1つ。中身は Uint8Array（構造化複製で届く）。大きさは core でも確かめる。 */
+/** 設定（attachments）で許せる最大。これを超えるものは、設定に関係なく受け取らない。 */
+const IPC_MAX_ATTACHMENTS = 50;
+const IPC_MAX_BYTES = 100 * 1024 * 1024;
+
+/** 添付1つ。中身は Uint8Array（構造化複製で届く）。設定どおりの大きさは core で確かめる。 */
 function asAttachment(raw: unknown): AttachmentInput {
   if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
   const r = raw as Record<string, unknown>;
   if (!(r.data instanceof Uint8Array)) throw new Error('引数の形が正しくありません。');
-  if (r.data.length > ATTACHMENT_LIMITS.maxBytes) {
+  if (r.data.length > IPC_MAX_BYTES) {
     throw new UserFacingError({
-      message: `「${String(r.name).slice(0, 100)}」は大きすぎます（1つ ${ATTACHMENT_LIMITS.maxBytes / 1024 / 1024}MB まで）。`,
+      message: `「${String(r.name).slice(0, 100)}」は大きすぎます（1つ 100MB まで）。`,
     });
   }
   return { name: asString(r.name, 1000), data: r.data };

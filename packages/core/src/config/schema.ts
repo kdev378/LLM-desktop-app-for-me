@@ -185,6 +185,19 @@ export const uiSchema = z.object({
   fontScale: z.number().min(0.8).max(2).default(1),
 });
 
+/**
+ * デスクトップの会話の添付（docs/spec/04-chat.md「添付」）。画面には出さない。
+ * 単位は打ちやすさを優先して MB / KB（1KB = 1024 バイト）。
+ */
+export const attachmentsSchema = z.object({
+  /** 1つのファイルの大きさの上限。画像は丸ごと送るので、大きいほど送る量も増える。 */
+  maxFileMB: z.number().int().min(1).max(100).default(10),
+  /** テキスト系で、本文に入れて送る量。超えた分は省き、省いたと書く。 */
+  textLimitKB: z.number().int().min(1).max(4096).default(256),
+  /** 1つの発言に付けられる数。 */
+  perMessage: z.number().int().min(1).max(50).default(10),
+});
+
 export const loggingSchema = z.object({
   level: z.enum(['error', 'warn', 'info', 'debug', 'trace']).default('info'),
   retainDays: z.number().int().min(1).max(365).default(14),
@@ -283,6 +296,7 @@ export const configSchema = z.object({
   agent: agentSchema.default({}),
   context: contextSchema.default({}),
   ui: uiSchema.default({}),
+  attachments: attachmentsSchema.default({}),
   logging: loggingSchema.default({}),
   concurrency: z
     .object({ maxParallelRuns: z.number().int().min(1).max(16).default(4) })
@@ -298,6 +312,7 @@ export type Endpoint = z.infer<typeof endpointSchema>;
 export type EndpointCapabilities = z.infer<typeof capabilitiesSchema>;
 export type ModelCapability = z.infer<typeof modelCapabilitySchema>;
 export type GenerationSettings = z.infer<typeof generationSchema>;
+export type AttachmentSettings = z.infer<typeof attachmentsSchema>;
 export type AgentSettings = z.infer<typeof agentSchema>;
 export type ContextSettings = z.infer<typeof contextSchema>;
 export type ServerSettings = z.infer<typeof serverSchema>;
