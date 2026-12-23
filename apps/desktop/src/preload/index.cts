@@ -2,6 +2,7 @@ import electron = require('electron');
 import type {
   AkariApi,
   ChatEvent,
+  WorkPush,
   EndpointInput,
   KeyInput,
   McpInput,
@@ -56,6 +57,18 @@ const CH: typeof ChannelList = {
   webCheck: 'akari:settings:web-check',
   memoryUpdate: 'akari:settings:memory-update',
   builtinStatus: 'akari:settings:builtin-status',
+  listWork: 'akari:work:list',
+  openWork: 'akari:work:open',
+  recentFolders: 'akari:work:recent-folders',
+  pickFolder: 'akari:work:pick-folder',
+  checkFolder: 'akari:work:check-folder',
+  startWork: 'akari:work:start',
+  continueWork: 'akari:work:continue',
+  approveWork: 'akari:work:approve',
+  stopWork: 'akari:work:stop',
+  undoWork: 'akari:work:undo',
+  diffWork: 'akari:work:diff',
+  workEvent: 'akari:work-event',
 };
 
 const { contextBridge, ipcRenderer } = electron;
@@ -187,6 +200,40 @@ const api: AkariApi = {
       model: input.model,
     }),
   builtinStatus: () => ipcRenderer.invoke(CH.builtinStatus),
+  listWork: () => ipcRenderer.invoke(CH.listWork),
+  openWork: (id) => ipcRenderer.invoke(CH.openWork, id),
+  recentFolders: () => ipcRenderer.invoke(CH.recentFolders),
+  pickFolder: () => ipcRenderer.invoke(CH.pickFolder),
+  checkFolder: (path) => ipcRenderer.invoke(CH.checkFolder, path),
+  startWork: (req) =>
+    ipcRenderer.invoke(CH.startWork, {
+      workspace: req.workspace,
+      permission: req.permission,
+      prompt: req.prompt,
+    }),
+  continueWork: (req) =>
+    ipcRenderer.invoke(CH.continueWork, {
+      workId: req.workId,
+      permission: req.permission,
+      prompt: req.prompt,
+    }),
+  approveWork: (req) =>
+    ipcRenderer.invoke(CH.approveWork, {
+      workId: req.workId,
+      callId: req.callId,
+      decision: req.decision,
+      feedback: req.feedback,
+    }),
+  stopWork: (workId) => ipcRenderer.invoke(CH.stopWork, workId),
+  undoWork: (ref) => ipcRenderer.invoke(CH.undoWork, { workId: ref.workId, runId: ref.runId }),
+  diffWork: (ref) => ipcRenderer.invoke(CH.diffWork, { workId: ref.workId, runId: ref.runId }),
+  onWorkEvent: (listener) => {
+    const wrapped = (_e: electron.IpcRendererEvent, push: WorkPush) => listener(push);
+    ipcRenderer.on(CH.workEvent, wrapped);
+    return () => {
+      ipcRenderer.removeListener(CH.workEvent, wrapped);
+    };
+  },
   onChatEvent: (listener) => {
     const wrapped = (_e: electron.IpcRendererEvent, event: ChatEvent) => listener(event);
     ipcRenderer.on(CH.chatEvent, wrapped);

@@ -217,6 +217,24 @@ export async function launch(
     env: { ...process.env, ...extraEnv, AKARI_HOME: home } as Record<string, string>,
     timeout: 30_000,
   });
+  // 生成の始まった直後に閉じると、まれに Electron が終わらないことがある（試験の道具が
+  // デバッガをつないだまま閉じたとき。止まったプロセスは CPU を使わず待っている）。
+  // 原因が分かるまでは、15秒待って終わらなければ強制終了し、そのことを必ず出す（黙って隠さない）
+  const close = app.close.bind(app);
+  app.close = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<'timeout'>(
+      (r) => (timer = setTimeout(() => r('timeout'), 15_000)),
+    );
+    const result = await Promise.race([close().then(() => 'closed' as const), timedOut]);
+    clearTimeout(timer);
+    if (result === 'timeout') {
+      process.stderr.write(
+        `[harness] 警告: Electron が閉じなかったため強制終了しました（AKARI_HOME=${home}）\n`,
+      );
+      app.process().kill('SIGKILL');
+    }
+  };
   const page = await app.firstWindow();
   await page.waitForSelector('.composer textarea');
   return { app, page };

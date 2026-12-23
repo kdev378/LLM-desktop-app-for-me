@@ -14,9 +14,9 @@ export type Call<T> = () => Promise<{ ok: true; value: T } | { ok: false; error:
 export function ToolsNote() {
   return (
     <p className="settings-note">
-      いまのデスクトップの会話（Chat）は道具を使いません。ここの設定が効くのは{' '}
-      <span className="mono">akari run</span>・対話画面（<span className="mono">akari</span>
-      ）・今後の Work / Code の画面です。
+      ここの設定が効くのは、デスクトップの「作業」と <span className="mono">akari run</span>
+      ・対話画面（<span className="mono">akari</span>
+      ）です。デスクトップの会話（Chat）は道具を使いません。
     </p>
   );
 }

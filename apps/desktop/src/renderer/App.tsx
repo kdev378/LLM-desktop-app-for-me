@@ -7,11 +7,13 @@ import type {
   ConversationView,
   RunState,
   UiError,
+  WorkSummary,
 } from '../shared/api';
 import { akari } from './api';
 import { Banner, ChatView } from './ChatView';
 import { SEARCH_INPUT_ID, Sidebar, type Lamp, type SearchState } from './Sidebar';
 import { Settings, type SettingsSection } from './Settings';
+import { WorkScreen } from './WorkView';
 import { SidebarIcon } from './icons';
 import { isMac } from './format';
 
@@ -35,7 +37,13 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [configNoticeOpen, setConfigNoticeOpen] = useState(true);
   // 主領域に出すもの。設定は会話の画面と入れ替わる（docs/spec/11-roadmap.md「P7c の設計」）
-  const [screen, setScreen] = useState<'chat' | 'settings'>('chat');
+  const [screen, setScreen] = useState<'chat' | 'settings' | 'work'>('chat');
+  // 作業（11-roadmap.md「P8 の設計」）。null なら「新しい作業」
+  const [works, setWorks] = useState<WorkSummary[]>([]);
+  const [workId, setWorkId] = useState<string | null>(null);
+  // 設定を閉じたら、開く前の画面（チャットか作業）へ戻る
+  const lastMain = useRef<'chat' | 'work'>('chat');
+  if (screen !== 'settings') lastMain.current = screen;
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('endpoints');
   const [search, setSearch] = useState<SearchState>({
     query: '',
@@ -68,6 +76,23 @@ export function App() {
       setListError(null);
     } else setListError(r.error.message);
   }, []);
+
+  const refreshWorks = useCallback(async () => {
+    const r = await akari.listWork();
+    if (r.ok) setWorks(r.value);
+  }, []);
+
+  // 作業の始まり・終わり・承認待ちで、一覧の「実行中」「承認待ち」を読み直す
+  useEffect(
+    () =>
+      akari.onWorkEvent((push) => {
+        const t = push.event.type;
+        if (t === 'run-start' || t === 'run-end' || t === 'approval' || t === 'approval-resolved') {
+          void refreshWorks();
+        }
+      }),
+    [refreshWorks],
+  );
 
   const runSearch = useCallback(async (query: string) => {
     const seq = ++searchSeq.current;
@@ -189,15 +214,17 @@ export function App() {
   useEffect(() => {
     void refreshInfo();
     void refreshList();
+    void refreshWorks();
     // 窓に戻ってきたときに読み直す（CLI で作った会話や、変えた接続先を出すため）。
     // 待機中に定期的に読むことはしない
     const onFocus = () => {
       void refreshInfo();
       void refreshList();
+      void refreshWorks();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refreshInfo, refreshList]);
+  }, [refreshInfo, refreshList, refreshWorks]);
 
   // ---- 見た目の設定（テーマ・密度・文字の大きさ） ----
   useEffect(() => {
@@ -325,7 +352,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = isMac ? e.metaKey : e.ctrlKey;
-      if (e.key === 'Escape' && currentRun) {
+      if (e.key === 'Escape' && currentRun && screen === 'chat') {
         e.preventDefault();
         stop();
       } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
@@ -343,7 +370,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentRun, select, stop]);
+  }, [currentRun, screen, select, stop]);
 
   const configProblems = info?.configProblems ?? [];
 
@@ -365,6 +392,17 @@ export function App() {
           onSettings={(section) => {
             setSettingsSection(section);
             setScreen('settings');
+          }}
+          works={works}
+          workOpen={screen === 'work'}
+          selectedWorkId={workId}
+          onNewWork={() => {
+            setWorkId(null);
+            setScreen('work');
+          }}
+          onSelectWork={(id) => {
+            setWorkId(id);
+            setScreen('work');
           }}
         />
       ) : null}
@@ -407,12 +445,25 @@ export function App() {
             section={settingsSection}
             version={info?.version ?? null}
             onSection={setSettingsSection}
-            onClose={() => setScreen('chat')}
+            onClose={() => setScreen(lastMain.current)}
             onConversationsChanged={() => void refreshList()}
             onChanged={(v) => {
               // 見た目はその場で反映し、接続先の表示は読み直す
               setInfo((i) => (i ? { ...i, ui: v.ui } : i));
               void refreshInfo();
+            }}
+          />
+        ) : screen === 'work' ? (
+          <WorkScreen
+            workId={workId}
+            endpointProblem={info?.endpointProblem ?? null}
+            onStarted={(id) => {
+              setWorkId(id);
+              void refreshWorks();
+            }}
+            onOpenEndpointSettings={() => {
+              setSettingsSection('endpoints');
+              setScreen('settings');
             }}
           />
         ) : (

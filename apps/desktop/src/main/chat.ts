@@ -821,7 +821,8 @@ export class ChatService {
     this.modelCache.delete(id);
   }
 
-  private async pickModel(
+  /** 接続先で使うモデル。作業（work.ts）とも共有する（控えを分けないため）。 */
+  async pickModel(
     endpoint: ResolvedEndpoint,
     listModels: () => Promise<Array<{ id: string }>>,
   ): Promise<string> {

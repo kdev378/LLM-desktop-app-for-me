@@ -22,8 +22,12 @@ import {
   type Result,
   type SendRequest,
   type AttachmentInput,
+  type WorkDecision,
+  type WorkPermission,
+  type WorkPush,
 } from '../shared/api.js';
 import { ChatService, toUiError, UserFacingError } from './chat.js';
+import { WorkService } from './work.js';
 import {
   SettingsService,
   asAppearance,
@@ -106,6 +110,17 @@ async function main(): Promise<void> {
     },
   });
 
+  const work = new WorkService({
+    root,
+    logger,
+    emit: (push: WorkPush) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send(CHANNELS.workEvent, push);
+      }
+    },
+    pickModel: (endpoint, listModels) => chat.pickModel(endpoint, listModels),
+  });
+
   const settings = new SettingsService({
     root,
     logger,
@@ -127,10 +142,14 @@ async function main(): Promise<void> {
   // 終わる前に、走っている生成を止めて「停止」として記録し終える
   let quitting = false;
   app.on('before-quit', (e) => {
-    if (quitting || chat.runningCount === 0) return;
+    if (quitting || chat.runningCount + work.runningCount === 0) return;
     e.preventDefault();
     quitting = true;
-    void chat.stopAll(3000).finally(() => app.quit());
+    logger.info('desktop.quit.stopping', { chat: chat.runningCount, work: work.runningCount });
+    void Promise.all([chat.stopAll(3000), work.stopAll(3000)]).finally(() => {
+      logger.info('desktop.quit.stopped', { chat: chat.runningCount, work: work.runningCount });
+      app.quit();
+    });
   });
 
   app.on('window-all-closed', () => {
@@ -140,7 +159,7 @@ async function main(): Promise<void> {
   await app.whenReady();
   restrictSession(logger);
   registerAppProtocol(logger);
-  registerIpc(chat, settings, new ToolSettings(root, logger), logger);
+  registerIpc(chat, work, settings, new ToolSettings(root, logger), logger);
   mainWindow = createWindow(config?.ui.theme ?? 'system');
 
   app.on('activate', () => {
@@ -238,6 +257,7 @@ function registerAppProtocol(logger: Logger): void {
  */
 function registerIpc(
   chat: ChatService,
+  work: WorkService,
   settings: SettingsService,
   tools: ToolSettings,
   logger: Logger,
@@ -288,6 +308,62 @@ function registerIpc(
       conversationId: asString(r.conversationId, 64),
       dataRef: asString(r.dataRef, 200),
     });
+  });
+  // 作業（エージェント実行。11-roadmap.md「P8 の設計」）
+  handle(CHANNELS.listWork, () => work.list());
+  handle(CHANNELS.openWork, (_e, id) => work.open(asString(id, 64)));
+  handle(CHANNELS.recentFolders, () => work.recentFolders());
+  handle(CHANNELS.checkFolder, (_e, dir) => work.checkFolder(asString(dir, 4096)));
+  handle(CHANNELS.pickFolder, async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      title: '作業フォルダを選ぶ',
+      properties: ['openDirectory' as const],
+    };
+    const picked = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+    const dir = picked.filePaths[0];
+    if (picked.canceled || !dir) return null;
+    return work.checkFolder(dir);
+  });
+  handle(CHANNELS.startWork, (_e, raw) => {
+    const r = asRecord(raw);
+    return work.start({
+      workspace: asString(r.workspace, 4096),
+      permission: asString(r.permission, 16) as WorkPermission,
+      prompt: asString(r.prompt, 100_000),
+    });
+  });
+  handle(CHANNELS.continueWork, (_e, raw) => {
+    const r = asRecord(raw);
+    return work.continue({
+      workId: asString(r.workId, 64),
+      permission: asString(r.permission, 16) as WorkPermission,
+      prompt: asString(r.prompt, 100_000),
+    });
+  });
+  handle(CHANNELS.approveWork, (_e, raw) => {
+    const r = asRecord(raw);
+    work.approve({
+      workId: asString(r.workId, 64),
+      callId: asString(r.callId, 200),
+      decision: asString(r.decision, 16) as WorkDecision,
+      ...(r.feedback === undefined ? {} : { feedback: asString(r.feedback, 2000) }),
+    });
+    return null;
+  });
+  handle(CHANNELS.stopWork, (_e, id) => {
+    work.stop(asString(id, 64));
+    return null;
+  });
+  handle(CHANNELS.undoWork, (_e, raw) => {
+    const r = asRecord(raw);
+    return work.undo({ workId: asString(r.workId, 64), runId: asString(r.runId, 64) });
+  });
+  handle(CHANNELS.diffWork, (_e, raw) => {
+    const r = asRecord(raw);
+    return work.diff({ workId: asString(r.workId, 64), runId: asString(r.runId, 64) });
   });
   handle(CHANNELS.stop, (_e, runId) => {
     chat.stop(asString(runId, 64));
@@ -351,6 +427,12 @@ function registerIpc(
       Chromium: process.versions.chrome ?? '-',
     });
   });
+}
+
+function asRecord(v: unknown): Record<string, unknown> {
+  if (typeof v !== 'object' || v === null || Array.isArray(v))
+    throw new Error('引数の形が正しくありません。');
+  return v as Record<string, unknown>;
 }
 
 function asString(v: unknown, max: number): string {

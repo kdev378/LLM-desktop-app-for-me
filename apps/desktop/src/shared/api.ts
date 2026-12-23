@@ -372,6 +372,118 @@ export type ProbeResult = { probe: ProbeView; settings: SettingsView };
 /** 書き出した診断。取り消したときは null。 */
 export type ExportResult = { path: string; includes: string[]; excludes: string[] };
 
+// ---- 作業（エージェント実行。docs/spec/11-roadmap.md「P8 の設計」） ----
+
+/** 権限（05-agent.md「承認モデル」）。ask=承認する / autoEdit=編集は自動 / full=全部自動。 */
+export type WorkPermission = 'ask' | 'autoEdit' | 'full';
+
+export type WorkSummary = {
+  id: string;
+  title: string;
+  workspace: string;
+  updatedAt: string;
+  /** 実行中なら running、承認を待っていれば waiting。 */
+  state: 'running' | 'waiting' | null;
+};
+
+/** 作業フォルダの確認の結果。始める前に「どこで、閉じ込めはあるか」を見せるため。 */
+export type FolderInfo = {
+  path: string;
+  /** コマンドの閉じ込めの説明（「閉じ込めあり（bubblewrap）」など）。 */
+  sandbox: string;
+  sandboxActive: boolean;
+  /** 閉じ込められないときに、コマンドを実行しない設定（agent.sandbox.mode = required）か。 */
+  commandsBlocked: boolean;
+};
+
+/** 承認の前に見せるもの。差分は統一差分の文字列にして渡す。 */
+export type WorkPreview =
+  | { kind: 'diff'; path: string; diff: string; truncated: boolean }
+  | { kind: 'command'; command: string; cwd: string }
+  | { kind: 'delete'; path: string; bytes: number }
+  | { kind: 'text'; text: string };
+
+export type WorkDecision = 'allow' | 'allow-session' | 'deny' | 'abort';
+
+export type WorkChoice = { decision: WorkDecision; label: string };
+
+/**
+ * 作業の出来事。実行中はメインから届き、開き直したときは保存した会話から作り直したものが並ぶ。
+ * 画面はどちらも同じ形で受け取り、同じやり方で表示を組み立てる。
+ */
+export type WorkEvent =
+  | {
+      type: 'run-start';
+      runId: string;
+      workspace: string;
+      model: string;
+      /** 保存から作り直したときは分からない（保存していない）ので null。 */
+      permission: WorkPermission | null;
+      /** コマンドの閉じ込めの説明。コマンドを渡さない実行と、保存から作り直したときは null。 */
+      sandbox: string | null;
+      instructionFiles: string[];
+    }
+  | { type: 'user'; text: string }
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string }
+  | {
+      type: 'tool-call';
+      callId: string;
+      name: string;
+      summary: string;
+      risk: 'read' | 'write' | 'execute';
+      preview?: WorkPreview;
+    }
+  | {
+      type: 'approval';
+      callId: string;
+      name: string;
+      prompt: string;
+      choices: WorkChoice[];
+      preview?: WorkPreview;
+    }
+  | { type: 'approval-resolved'; callId: string; decision: WorkDecision }
+  | { type: 'tool-output'; callId: string; text: string }
+  | { type: 'tool-result'; callId: string; ok: boolean; summary: string }
+  | { type: 'notice'; level: 'info' | 'warn'; message: string }
+  | {
+      type: 'run-end';
+      runId: string;
+      reason: string;
+      changedFiles: string[];
+      error: string | null;
+    };
+
+export type WorkView = {
+  id: string;
+  title: string;
+  workspace: string;
+  events: WorkEvent[];
+  /** 実行中なら、その実行。 */
+  running: { runId: string; waiting: boolean } | null;
+  /** 保存した会話から作り直した表示か（承認のやり取りや差分は保存していないので出ない）。 */
+  fromStore: boolean;
+  /** この表示に含まれる最後の出来事の番号。これ以下の番号で届いた出来事は、もう入っている。 */
+  seq: number;
+};
+
+/** seq はアプリ全体で増え続ける番号（読み込みと届いた出来事の重なりを除くため）。 */
+export type WorkPush = { workId: string; seq: number; event: WorkEvent };
+
+export type StartWorkRequest = { workspace: string; permission: WorkPermission; prompt: string };
+export type ContinueWorkRequest = { workId: string; permission: WorkPermission; prompt: string };
+export type StartWorkResult = { workId: string; runId: string };
+export type ApproveRequest = {
+  workId: string;
+  callId: string;
+  decision: WorkDecision;
+  /** 拒否の理由。モデルへ渡る。 */
+  feedback?: string;
+};
+export type RunRef = { workId: string; runId: string };
+export type UndoView = { restored: string[]; skipped: Array<{ path: string; reason: string }> };
+export type FileDiffView = { path: string; diff: string; note?: string };
+
 export type AkariApi = {
   info(): Promise<Result<AppInfo>>;
   listConversations(): Promise<Result<ConversationSummary[]>>;
@@ -429,6 +541,22 @@ export type AkariApi = {
   webCheck(): Promise<Result<WebCheckRow[]>>;
   memoryUpdate(input: MemoryInput): Promise<Result<SettingsView>>;
   builtinStatus(): Promise<Result<BuiltinStatus>>;
+  /** 作業（akari run と同じ会話）の一覧。新しい順。 */
+  listWork(): Promise<Result<WorkSummary[]>>;
+  openWork(id: string): Promise<Result<WorkView>>;
+  /** 最近の作業フォルダ（作業の会話から。いまもあるものだけ）。 */
+  recentFolders(): Promise<Result<string[]>>;
+  /** OS のフォルダ選びを出す。取り消したら null。 */
+  pickFolder(): Promise<Result<FolderInfo | null>>;
+  checkFolder(path: string): Promise<Result<FolderInfo>>;
+  startWork(req: StartWorkRequest): Promise<Result<StartWorkResult>>;
+  continueWork(req: ContinueWorkRequest): Promise<Result<StartWorkResult>>;
+  approveWork(req: ApproveRequest): Promise<Result<null>>;
+  stopWork(workId: string): Promise<Result<null>>;
+  /** その実行の変更を元に戻す。戻した / 戻せなかったを1件ずつ返す。 */
+  undoWork(ref: RunRef): Promise<Result<UndoView>>;
+  diffWork(ref: RunRef): Promise<Result<FileDiffView[]>>;
+  onWorkEvent(listener: (push: WorkPush) => void): () => void;
   /** 生成の出来事を受け取る。戻り値を呼ぶと購読をやめる。 */
   onChatEvent(listener: (event: ChatEvent) => void): () => void;
 };
@@ -478,4 +606,16 @@ export const CHANNELS = {
   webCheck: 'akari:settings:web-check',
   memoryUpdate: 'akari:settings:memory-update',
   builtinStatus: 'akari:settings:builtin-status',
+  listWork: 'akari:work:list',
+  openWork: 'akari:work:open',
+  recentFolders: 'akari:work:recent-folders',
+  pickFolder: 'akari:work:pick-folder',
+  checkFolder: 'akari:work:check-folder',
+  startWork: 'akari:work:start',
+  continueWork: 'akari:work:continue',
+  approveWork: 'akari:work:approve',
+  stopWork: 'akari:work:stop',
+  undoWork: 'akari:work:undo',
+  diffWork: 'akari:work:diff',
+  workEvent: 'akari:work-event',
 } as const;

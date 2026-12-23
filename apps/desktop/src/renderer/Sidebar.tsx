@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppInfo, ConversationSummary, SearchResult, UiError } from '../shared/api';
+import type {
+  AppInfo,
+  ConversationSummary,
+  SearchResult,
+  UiError,
+  WorkSummary,
+} from '../shared/api';
 import { Banner } from './ChatView';
 import { formatUpdated, isMac } from './format';
 import type { SettingsSection } from './Settings';
@@ -34,13 +40,20 @@ type Props = {
   onTrash: (id: string) => Promise<UiError | null>;
   settingsOpen: boolean;
   onSettings: (section: SettingsSection) => void;
+  /** 作業（エージェント実行。11-roadmap.md「P8 の設計」）。 */
+  works: WorkSummary[];
+  workOpen: boolean;
+  selectedWorkId: string | null;
+  onNewWork: () => void;
+  onSelectWork: (id: string) => void;
 };
 
 export const SEARCH_INPUT_ID = 'conversation-search';
 
 /** 左のサイドバー（docs/spec/08-ui.md「画面構成」）。会話の一覧と検索、接続先、設定への入口。 */
 export function Sidebar(props: Props) {
-  const { conversations, listError, selectedId, info, lamp, search, settingsOpen } = props;
+  const { conversations, listError, selectedId, info, lamp, search, settingsOpen, workOpen } =
+    props;
   const mod = isMac ? '⌘' : 'Ctrl+';
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<ConversationSummary | null>(null);
@@ -89,66 +102,79 @@ export function Sidebar(props: Props) {
           />
         </div>
       </div>
-      <h2 className="sidebar-heading" aria-live="polite">
-        {searching
-          ? search.results === null
-            ? '探しています…'
-            : `検索結果 ${search.results.length} 件`
-          : 'チャット'}
-      </h2>
-      {listError && !searching ? <p className="sidebar-error">{listError}</p> : null}
-      {search.error && searching ? <p className="sidebar-error">{search.error}</p> : null}
-      {rows.length === 0 && !listError ? (
-        <p className="sidebar-empty">
+      <div className="sidebar-lists">
+        <h2 className="sidebar-heading" aria-live="polite">
           {searching
             ? search.results === null
-              ? ''
-              : '当てはまる会話はありません。'
-            : 'まだ何もありません。'}
-        </p>
-      ) : (
-        <ul className="convlist">
-          {rows.map(({ c, snippet }) => (
-            <li key={c.id} className="convrow">
-              <button
-                type="button"
-                className="convitem"
-                aria-current={c.id === selectedId && !settingsOpen ? 'page' : undefined}
-                onClick={() => props.onSelect(c.id)}
-                title={c.title || '（無題）'}
-              >
-                <span className="convitem-title">{c.title || '（無題）'}</span>
-                {snippet ? <span className="convitem-snippet">{snippet}</span> : null}
-                <span className="convitem-meta">
-                  {c.running ? <span className="convitem-running">生成中</span> : null}
-                  {formatUpdated(c.updatedAt)}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="convitem-more"
-                aria-label={`「${c.title || '無題'}」の操作`}
-                aria-expanded={menuFor === c.id}
-                aria-haspopup="true"
-                title="操作"
-                onClick={() => setMenuFor((m) => (m === c.id ? null : c.id))}
-              >
-                …
-              </button>
-              {menuFor === c.id ? (
-                <RowMenu
-                  conversation={c}
-                  onClose={() => setMenuFor(null)}
-                  onTrash={() => {
-                    setMenuFor(null);
-                    setConfirming(c);
-                  }}
-                />
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      )}
+              ? '探しています…'
+              : `検索結果 ${search.results.length} 件`
+            : 'チャット'}
+        </h2>
+        {listError && !searching ? <p className="sidebar-error">{listError}</p> : null}
+        {search.error && searching ? <p className="sidebar-error">{search.error}</p> : null}
+        {rows.length === 0 && !listError ? (
+          <p className="sidebar-empty">
+            {searching
+              ? search.results === null
+                ? ''
+                : '当てはまる会話はありません。'
+              : 'まだ何もありません。'}
+          </p>
+        ) : (
+          <ul className="convlist">
+            {rows.map(({ c, snippet }) => (
+              <li key={c.id} className="convrow">
+                <button
+                  type="button"
+                  className="convitem"
+                  aria-current={
+                    c.id === selectedId && !settingsOpen && !workOpen ? 'page' : undefined
+                  }
+                  onClick={() => props.onSelect(c.id)}
+                  title={c.title || '（無題）'}
+                >
+                  <span className="convitem-title">{c.title || '（無題）'}</span>
+                  {snippet ? <span className="convitem-snippet">{snippet}</span> : null}
+                  <span className="convitem-meta">
+                    {c.running ? <span className="convitem-running">生成中</span> : null}
+                    {formatUpdated(c.updatedAt)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="convitem-more"
+                  aria-label={`「${c.title || '無題'}」の操作`}
+                  aria-expanded={menuFor === c.id}
+                  aria-haspopup="true"
+                  title="操作"
+                  onClick={() => setMenuFor((m) => (m === c.id ? null : c.id))}
+                >
+                  …
+                </button>
+                {menuFor === c.id ? (
+                  <RowMenu
+                    conversation={c}
+                    onClose={() => setMenuFor(null)}
+                    onTrash={() => {
+                      setMenuFor(null);
+                      setConfirming(c);
+                    }}
+                  />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {!searching ? (
+          <WorkList
+            works={props.works}
+            selectedId={workOpen && !settingsOpen ? props.selectedWorkId : null}
+            newOpen={workOpen && !settingsOpen && props.selectedWorkId === null}
+            onNew={props.onNewWork}
+            onSelect={props.onSelectWork}
+          />
+        ) : null}
+      </div>
       <div className="sidebar-bottom">
         <EndpointStatus info={info} lamp={lamp} onOpen={() => props.onSettings('endpoints')} />
         <button
@@ -329,4 +355,63 @@ function GearIcon() {
       />
     </svg>
   );
+}
+
+/** 作業の一覧。見出しの横の「＋」で新しい作業。 */
+function WorkList(props: {
+  works: WorkSummary[];
+  selectedId: string | null;
+  newOpen: boolean;
+  onNew: () => void;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <section aria-labelledby="work-heading">
+      <div className="sidebar-heading-row">
+        <h2 id="work-heading" className="sidebar-heading">
+          作業
+        </h2>
+        <button
+          type="button"
+          className="btn-ghost btn-small sidebar-add"
+          aria-current={props.newOpen ? 'page' : undefined}
+          onClick={props.onNew}
+        >
+          ＋ 新しい作業
+        </button>
+      </div>
+      {props.works.length === 0 ? (
+        <p className="sidebar-empty">まだありません。</p>
+      ) : (
+        <ul className="convlist">
+          {props.works.map((w) => (
+            <li key={w.id} className="convrow">
+              <button
+                type="button"
+                className="convitem"
+                aria-current={w.id === props.selectedId ? 'page' : undefined}
+                onClick={() => props.onSelect(w.id)}
+                title={`${w.title || '（無題）'}\n${w.workspace}`}
+              >
+                <span className="convitem-title">{w.title || '（無題）'}</span>
+                <span className="convitem-meta">
+                  {w.state === 'waiting' ? (
+                    <span className="convitem-running">承認待ち</span>
+                  ) : w.state === 'running' ? (
+                    <span className="convitem-running">実行中</span>
+                  ) : null}
+                  {folderName(w.workspace)} · {formatUpdated(w.updatedAt)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function folderName(p: string): string {
+  const parts = p.split(/[\\/]/).filter((x) => x !== '');
+  return parts[parts.length - 1] ?? p;
 }

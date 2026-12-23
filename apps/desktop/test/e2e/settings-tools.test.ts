@@ -67,7 +67,7 @@ test('MCP: 同意しないと保存されない。同意して足すと起動で
   const { app, page } = await launch(home);
   try {
     await openSection(page, 'MCP');
-    await page.getByText('いまのデスクトップの会話（Chat）は道具を使いません。').waitFor();
+    await page.getByText('デスクトップの会話（Chat）は道具を使いません。').waitFor();
     await page.getByRole('button', { name: 'MCP サーバを追加' }).click();
     const form = page.getByRole('form', { name: 'MCP サーバを追加' });
     await form.getByLabel('名前').fill('mock');

@@ -77,10 +77,14 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
     assert.equal(probe.ipcRenderer, false);
     assert.deepEqual(probe.akariKeys, [
       'addEndpoint',
+      'approveWork',
       'builtinStatus',
       'checkAttachment',
+      'checkFolder',
       'continueMessage',
+      'continueWork',
       'copyText',
+      'diffWork',
       'editMessage',
       'emptyTrash',
       'exportDiagnostics',
@@ -88,6 +92,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'listConversations',
       'listModels',
       'listTrash',
+      'listWork',
       'mcpAdd',
       'mcpCheck',
       'mcpConsent',
@@ -96,10 +101,14 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'mcpUpdate',
       'memoryUpdate',
       'onChatEvent',
+      'onWorkEvent',
       'openConversation',
       'openExternal',
+      'openWork',
+      'pickFolder',
       'probeEndpoint',
       'readAttachment',
+      'recentFolders',
       'regenerate',
       'removeEndpoint',
       'restoreConversation',
@@ -108,8 +117,11 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'send',
       'setAppearance',
       'settings',
+      'startWork',
       'stop',
+      'stopWork',
       'trashConversation',
+      'undoWork',
       'updateEndpoint',
       'useEndpoint',
       'webCheck',
@@ -458,7 +470,7 @@ test('開いている間に CLI で作った会話も、窓に戻ると一覧に
   const home = await makeHome({ baseUrl: srv.url });
   const { app, page } = await launch(home);
   try {
-    await page.locator('.sidebar-empty').waitFor();
+    await page.locator('.sidebar-empty', { hasText: 'まだ何もありません。' }).waitFor();
     const conv = await new ConversationStore(home).create({ kind: 'chat', workspace: null });
     await conv.append({ role: 'user', content: [{ type: 'text', text: 'CLI からの会話' }] });
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));

@@ -306,7 +306,7 @@ export function LiveMessage({ run }: { run: RunState }) {
   );
 }
 
-function Reasoning({ text, live = false }: { text: string; live?: boolean }) {
+export function Reasoning({ text, live = false }: { text: string; live?: boolean }) {
   return (
     <details className="reasoning">
       <summary>
