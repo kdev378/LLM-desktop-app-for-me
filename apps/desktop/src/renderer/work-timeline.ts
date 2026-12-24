@@ -1,4 +1,5 @@
 import type {
+  WorkAttachmentView,
   WorkChoice,
   WorkDecision,
   WorkEvent,
@@ -51,8 +52,9 @@ export type RunEndItem = {
 };
 
 export type TimelineItem =
-  | { kind: 'user'; key: string; text: string }
-  | { kind: 'text'; key: string; text: string }
+  | { kind: 'user'; key: string; text: string; attachments: WorkAttachmentView[] }
+  /** runId はその応答を出した実行（「このファイルへ適用」の書き込みを、その実行の変更記録へ入れる）。 */
+  | { kind: 'text'; key: string; text: string; runId: string | null }
   | { kind: 'reasoning'; key: string; text: string }
   | { kind: 'notice'; key: string; level: 'info' | 'warn'; message: string }
   | ToolItem
@@ -74,6 +76,7 @@ export function buildTimeline(events: WorkEvent[]): Timeline {
   const tools = new Map<string, ToolItem>();
   let running: RunStartItem | null = null;
   let lastPermission: WorkPermission | null = null;
+  let currentRun: string | null = null;
   let n = 0;
   const key = () => `i${n++}`;
 
@@ -94,6 +97,7 @@ export function buildTimeline(events: WorkEvent[]): Timeline {
         const item: RunStartItem = { kind: 'run-start', key: key(), ...ev };
         items.push(item);
         running = item;
+        currentRun = ev.runId;
         if (ev.permission) lastPermission = ev.permission;
         break;
       }
@@ -102,12 +106,15 @@ export function buildTimeline(events: WorkEvent[]): Timeline {
         running = null;
         break;
       case 'user':
-        items.push({ kind: 'user', key: key(), text: ev.text });
+        items.push({ kind: 'user', key: key(), text: ev.text, attachments: ev.attachments ?? [] });
         break;
       case 'text':
+        if (last && last.kind === 'text') last.text += ev.text;
+        else items.push({ kind: 'text', key: key(), text: ev.text, runId: currentRun });
+        break;
       case 'reasoning':
-        if (last && last.kind === ev.type) last.text += ev.text;
-        else items.push({ kind: ev.type, key: key(), text: ev.text });
+        if (last && last.kind === 'reasoning') last.text += ev.text;
+        else items.push({ kind: 'reasoning', key: key(), text: ev.text });
         break;
       case 'notice':
         items.push({ kind: 'notice', key: key(), level: ev.level, message: ev.message });

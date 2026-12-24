@@ -423,7 +423,7 @@ export type WorkEvent =
       sandbox: string | null;
       instructionFiles: string[];
     }
-  | { type: 'user'; text: string }
+  | { type: 'user'; text: string; attachments?: WorkAttachmentView[] }
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
   | {
@@ -470,8 +470,28 @@ export type WorkView = {
 /** seq はアプリ全体で増え続ける番号（読み込みと届いた出来事の重なりを除くため）。 */
 export type WorkPush = { workId: string; seq: number; event: WorkEvent };
 
-export type StartWorkRequest = { workspace: string; permission: WorkPermission; prompt: string };
-export type ContinueWorkRequest = { workId: string; permission: WorkPermission; prompt: string };
+/**
+ * 作業に付けるファイル（11-roadmap.md「P8b」）。作業フォルダのファイルはパスで渡し、メインが送るときに読む。
+ * 作業フォルダの外から付けたもの（ボタン・OS からのドラッグ）は、画面が読んだ中身を渡す。どちらもテキストだけ。
+ */
+export type WorkAttachmentInput =
+  { kind: 'workspace'; path: string } | { kind: 'data'; name: string; data: Uint8Array };
+
+/** 付けたファイルの表示。name は作業フォルダのファイルなら相対パス。 */
+export type WorkAttachmentView = { name: string; bytes: number; truncated: boolean };
+
+export type StartWorkRequest = {
+  workspace: string;
+  permission: WorkPermission;
+  prompt: string;
+  attachments?: WorkAttachmentInput[];
+};
+export type ContinueWorkRequest = {
+  workId: string;
+  permission: WorkPermission;
+  prompt: string;
+  attachments?: WorkAttachmentInput[];
+};
 export type StartWorkResult = { workId: string; runId: string };
 export type ApproveRequest = {
   workId: string;
@@ -483,6 +503,47 @@ export type ApproveRequest = {
 export type RunRef = { workId: string; runId: string };
 export type UndoView = { restored: string[]; skipped: Array<{ path: string; reason: string }> };
 export type FileDiffView = { path: string; diff: string; note?: string };
+
+// ---- Code の画面（P8b） ----
+
+export type GitMark = 'M' | 'A' | 'D' | 'R' | '?' | 'U';
+
+/** 作業フォルダのファイル一覧と git の様子。git のリポジトリでなければ git は null。 */
+export type CodeListing = {
+  root: string;
+  /** 作業フォルダからの相対パス（`/` 区切り）。git が無視するものは入らない。 */
+  files: string[];
+  truncated: boolean;
+  git: { branch: string | null; changes: Array<{ path: string; status: GitMark }> } | null;
+  gitProblem?: string;
+};
+
+export type CodeDiffView = { diff: string; truncated: boolean; untracked: string[]; note?: string };
+
+export type FileRef = { workspace: string; path: string };
+
+/** 読むだけの表示。text が null なら note に理由（バイナリ・秘密のファイルなど）。 */
+export type CodeFileView = {
+  path: string;
+  text: string | null;
+  bytes: number;
+  truncated: boolean;
+  note?: string;
+};
+
+/** 「このファイルへ適用」。応答を出した実行の変更記録に入れる。 */
+export type ApplyRequest = { workId: string; runId: string; path: string; content: string };
+export type ApplyPreviewView = {
+  path: string;
+  exists: boolean;
+  diff: string;
+  truncated: boolean;
+  unchanged: boolean;
+  /** 見せたときの中身の印。書くときに変わっていないか確かめる。 */
+  expected: string | null;
+};
+export type ApplyConfirm = ApplyRequest & { expected: string | null };
+export type ApplyResult = { path: string; changedFiles: string[] };
 
 export type AkariApi = {
   info(): Promise<Result<AppInfo>>;
@@ -556,6 +617,12 @@ export type AkariApi = {
   /** その実行の変更を元に戻す。戻した / 戻せなかったを1件ずつ返す。 */
   undoWork(ref: RunRef): Promise<Result<UndoView>>;
   diffWork(ref: RunRef): Promise<Result<FileDiffView[]>>;
+  previewApply(req: ApplyRequest): Promise<Result<ApplyPreviewView>>;
+  applyCode(req: ApplyConfirm): Promise<Result<ApplyResult>>;
+  listCodeFiles(workspace: string): Promise<Result<CodeListing>>;
+  codeDiff(workspace: string): Promise<Result<CodeDiffView | null>>;
+  readCodeFile(ref: FileRef): Promise<Result<CodeFileView>>;
+  checkWorkFile(ref: FileRef): Promise<Result<WorkAttachmentView>>;
   onWorkEvent(listener: (push: WorkPush) => void): () => void;
   /** 生成の出来事を受け取る。戻り値を呼ぶと購読をやめる。 */
   onChatEvent(listener: (event: ChatEvent) => void): () => void;
@@ -617,5 +684,11 @@ export const CHANNELS = {
   stopWork: 'akari:work:stop',
   undoWork: 'akari:work:undo',
   diffWork: 'akari:work:diff',
+  previewApply: 'akari:work:preview-apply',
+  applyCode: 'akari:work:apply',
+  listCodeFiles: 'akari:code:files',
+  codeDiff: 'akari:code:diff',
+  readCodeFile: 'akari:code:read',
+  checkWorkFile: 'akari:code:check-file',
   workEvent: 'akari:work-event',
 } as const;

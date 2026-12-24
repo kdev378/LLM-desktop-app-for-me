@@ -1,8 +1,9 @@
-import { memo, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { akari } from './api';
+import { codeBlockPath } from './code-files';
 
 /**
  * モデルの出力の表示。docs/spec/09-security.md「Markdown のレンダリングは、HTMLを許可しない」
@@ -55,14 +56,53 @@ function languageOf(node: HastNode | undefined): string | null {
   return null;
 }
 
+/**
+ * 「このファイルへ適用」（06-work-and-code.md「差分の適用」）。作業の画面だけが渡す。
+ * 見出しにファイルのパスがあるコードブロックにだけボタンを出す。
+ */
+export type CodeApply = {
+  onApply: (path: string, content: string) => void;
+  /** 押せないときの理由（実行中など）。null なら押せる。 */
+  disabledReason: string | null;
+};
+export const CodeApplyContext = createContext<CodeApply | null>(null);
+
+function metaOf(node: HastNode | undefined): string | null {
+  const code = node?.children?.[0] as { data?: { meta?: unknown } } | undefined;
+  return typeof code?.data?.meta === 'string' ? code.data.meta : null;
+}
+
 function CodeBlock({ node, children }: { node?: unknown; children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
+  const apply = useContext(CodeApplyContext);
   const hast = node as HastNode | undefined;
   const lang = languageOf(hast);
+  const target = apply ? codeBlockPath(lang, metaOf(hast)) : null;
+  const shownLang = lang && target && lang.includes(target) ? lang.replace(`:${target}`, '') : lang;
   return (
     <div className="codeblock">
       <div className="codeblock-bar">
-        <span className="codeblock-lang">{lang ?? 'コード'}</span>
+        <span className="codeblock-lang">
+          {target ? (
+            <>
+              {shownLang && shownLang !== target ? `${shownLang} ` : ''}
+              <span className="mono">{target}</span>
+            </>
+          ) : (
+            (lang ?? 'コード')
+          )}
+        </span>
+        {apply && target ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            disabled={apply.disabledReason !== null}
+            title={apply.disabledReason ?? `${target} へ書く前に、差分を見せます`}
+            onClick={() => apply.onApply(target, textOfNode(hast).replace(/\n$/, '') + '\n')}
+          >
+            このファイルへ適用
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn-ghost btn-small"

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  ApplyResult,
   FileDiffView,
   FolderInfo,
   UiError,
@@ -12,7 +13,9 @@ import type {
 } from '../shared/api';
 import { akari } from './api';
 import { Banner } from './ChatView';
-import { Markdown } from './Markdown';
+import { CodeLayout, useRepo, useShowFiles, type RightView } from './CodePanes';
+import { DiffText } from './DiffText';
+import { CodeApplyContext, Markdown } from './Markdown';
 import { Reasoning, UserBubble } from './Message';
 import { formatBytes, isMac } from './format';
 import { LampIcon } from './icons';
@@ -25,6 +28,7 @@ import {
   type RunStartItem,
   type ToolItem,
 } from './work-timeline';
+import { WorkComposer, useWorkAttachments } from './WorkComposer';
 
 /**
  * 作業の画面（docs/spec/11-roadmap.md「P8 の設計」P8a）。
@@ -68,6 +72,12 @@ function NewWork(props: {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<UiError | null>(null);
   const checkSeq = useRef(0);
+  const workspace = info?.path ?? null;
+  const repo = useRepo(workspace);
+  const attach = useWorkAttachments(workspace);
+  const [showFiles, setShowFiles] = useShowFiles();
+  const [right, setRight] = useState<RightView | null>(null);
+  useEffect(() => setRight(null), [workspace]);
 
   useEffect(() => {
     void akari.recentFolders().then((r) => {
@@ -111,134 +121,163 @@ function NewWork(props: {
     if (!canStart || !info) return;
     setStarting(true);
     setStartError(null);
-    const r = await akari.startWork({ workspace: info.path, permission, prompt });
+    const attachments = attach.inputs();
+    const r = await akari.startWork({
+      workspace: info.path,
+      permission,
+      prompt,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    });
     setStarting(false);
     if (r.ok) props.onStarted(r.value.workId);
     else setStartError(r.error);
   };
 
   return (
-    <main className="chat work" aria-label="新しい作業">
-      <header className="chat-header">
-        <h1 className="chat-title">新しい作業</h1>
-      </header>
-      <div className="chat-scroll">
-        <div className="chat-column work-form">
-          <p className="settings-lead">
-            フォルダの中のファイルを読み書きし、コマンドを実行して作業します（
-            <span className="mono">akari run</span> と同じ）。
-          </p>
+    <CodeLayout
+      workspace={workspace}
+      repo={repo}
+      showFiles={showFiles}
+      right={right}
+      onRight={setRight}
+      onAttach={(path) => void attach.addPath(path)}
+    >
+      <main className="chat work" aria-label="新しい作業">
+        <header className="chat-header work-header">
+          <h1 className="chat-title">新しい作業</h1>
+          {workspace ? <FilesToggle shown={showFiles} onChange={setShowFiles} /> : null}
+        </header>
+        <div className="chat-scroll">
+          <div className="chat-column work-form">
+            <p className="settings-lead">
+              フォルダの中のファイルを読み書きし、コマンドを実行して作業します（
+              <span className="mono">akari run</span> と同じ）。
+            </p>
 
-          <div className="field">
-            <label htmlFor="work-folder">作業フォルダ</label>
-            <div className="field-row">
-              <input
-                id="work-folder"
-                type="text"
-                value={folder}
-                spellCheck={false}
-                placeholder="フォルダのパス"
-                aria-invalid={folderError !== null}
-                aria-describedby={folderError ? 'work-folder-error' : undefined}
-                onChange={(e) => {
-                  checkSeq.current++;
-                  setFolder(e.target.value);
-                  setInfo(null);
-                  setFolderError(null);
-                  setChecking(false);
-                }}
-                onBlur={() => {
-                  if (folder.trim() !== '' && !info) void check(folder);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void check(folder);
-                  }
-                }}
-              />
-              <button type="button" className="btn btn-secondary" onClick={() => void pick()}>
-                選ぶ…
-              </button>
-            </div>
-            {folderError ? (
-              <div id="work-folder-error">
-                <Banner kind="error" error={folderError} />
-              </div>
-            ) : null}
-            {recent.length > 0 ? (
-              <div className="recent-folders" role="group" aria-label="最近の作業フォルダ">
-                <span className="settings-hint">最近:</span>
-                {recent.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    className="chip"
-                    title={r}
-                    aria-pressed={info?.path === r}
-                    onClick={() => void check(r)}
-                  >
-                    {baseName(r)}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-          <PermissionPicker name="work-permission" value={permission} onChange={setPermission} />
-
-          <div className="field">
-            <label htmlFor="work-prompt">やってほしいこと</label>
-            <textarea
-              id="work-prompt"
-              rows={5}
-              value={prompt}
-              placeholder="例: README の手順どおりにテストを実行して、失敗しているものを直して"
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
-                if (e.key === 'Enter' && (isMac ? e.metaKey : e.ctrlKey)) {
-                  e.preventDefault();
-                  void start();
-                }
-              }}
-            />
-          </div>
-
-          <div aria-live="polite">
-            {checking ? <p className="settings-hint">フォルダを確かめています…</p> : null}
-            {info ? <StartSummary info={info} permission={permission} /> : null}
-            {startError ? <Banner kind="error" error={startError} /> : null}
-            {!startError && props.endpointProblem ? (
-              <>
-                <Banner kind="error" error={props.endpointProblem} />
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-small"
-                  onClick={props.onOpenEndpointSettings}
-                >
-                  接続先の設定を開く
+            <div className="field">
+              <label htmlFor="work-folder">作業フォルダ</label>
+              <div className="field-row">
+                <input
+                  id="work-folder"
+                  type="text"
+                  value={folder}
+                  spellCheck={false}
+                  placeholder="フォルダのパス"
+                  aria-invalid={folderError !== null}
+                  aria-describedby={folderError ? 'work-folder-error' : undefined}
+                  onChange={(e) => {
+                    checkSeq.current++;
+                    setFolder(e.target.value);
+                    setInfo(null);
+                    setFolderError(null);
+                    setChecking(false);
+                  }}
+                  onBlur={() => {
+                    if (folder.trim() !== '' && !info) void check(folder);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void check(folder);
+                    }
+                  }}
+                />
+                <button type="button" className="btn btn-secondary" onClick={() => void pick()}>
+                  選ぶ…
                 </button>
-              </>
-            ) : null}
-          </div>
+              </div>
+              {folderError ? (
+                <div id="work-folder-error">
+                  <Banner kind="error" error={folderError} />
+                </div>
+              ) : null}
+              {recent.length > 0 ? (
+                <div className="recent-folders" role="group" aria-label="最近の作業フォルダ">
+                  <span className="settings-hint">最近:</span>
+                  {recent.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      className="chip"
+                      title={r}
+                      aria-pressed={info?.path === r}
+                      onClick={() => void check(r)}
+                    >
+                      {baseName(r)}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
 
-          <div className="row-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!canStart}
-              onClick={() => void start()}
-            >
-              {starting ? '準備しています…' : '始める'}
-              <kbd className="kbd">{mod}Enter</kbd>
-            </button>
-            {!info && !checking ? (
-              <span className="settings-hint">作業フォルダを選ぶと始められます。</span>
-            ) : null}
+            <PermissionPicker name="work-permission" value={permission} onChange={setPermission} />
+
+            <div className="field">
+              <label htmlFor="work-prompt">やってほしいこと</label>
+              <WorkComposer
+                id="work-prompt"
+                rows={5}
+                value={prompt}
+                placeholder="例: README の手順どおりにテストを実行して、失敗しているものを直して"
+                onChange={setPrompt}
+                onSubmit={() => void start()}
+                submitOnEnter={false}
+                files={repo.listing?.files ?? []}
+                attach={attach}
+                canUseWorkspace={workspace !== null}
+              />
+            </div>
+
+            <div aria-live="polite">
+              {checking ? <p className="settings-hint">フォルダを確かめています…</p> : null}
+              {info ? <StartSummary info={info} permission={permission} /> : null}
+              {startError ? <Banner kind="error" error={startError} /> : null}
+              {!startError && props.endpointProblem ? (
+                <>
+                  <Banner kind="error" error={props.endpointProblem} />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-small"
+                    onClick={props.onOpenEndpointSettings}
+                  >
+                    接続先の設定を開く
+                  </button>
+                </>
+              ) : null}
+            </div>
+
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!canStart}
+                onClick={() => void start()}
+              >
+                {starting ? '準備しています…' : '始める'}
+                <kbd className="kbd">{mod}Enter</kbd>
+              </button>
+              {!info && !checking ? (
+                <span className="settings-hint">作業フォルダを選ぶと始められます。</span>
+              ) : null}
+            </div>
           </div>
         </div>
-      </div>
-    </main>
+      </main>
+    </CodeLayout>
+  );
+}
+
+/** ファイルの欄の出し入れ。 */
+function FilesToggle({ shown, onChange }: { shown: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      className="btn btn-secondary btn-small"
+      aria-pressed={shown}
+      onClick={() => onChange(!shown)}
+    >
+      {shown ? 'ファイルを隠す' : 'ファイルを表示'}
+    </button>
   );
 }
 
@@ -348,6 +387,11 @@ function WorkRun({ workId }: { workId: string }) {
   const [permission, setPermission] = useState<WorkPermission | null>(null);
   const [prompt, setPrompt] = useState('');
   const [sending, setSending] = useState(false);
+  const workspace = view?.workspace || null;
+  const repo = useRepo(workspace);
+  const attach = useWorkAttachments(workspace);
+  const [showFiles, setShowFiles] = useShowFiles();
+  const [right, setRight] = useState<RightView | null>(null);
   // 届いた出来事の正本。画面へは描画1回分ずつ写す
   const pending = useRef<WorkEvent[]>([]);
   const loadedSeq = useRef<number | null>(null);
@@ -426,10 +470,41 @@ function WorkRun({ workId }: { workId: string }) {
     if (prompt.trim() === '' || running || sending) return;
     setSending(true);
     stick.current = true;
-    const ok = await call(() => akari.continueWork({ workId, permission: chosen, prompt }));
+    const attachments = attach.inputs();
+    const ok = await call(() =>
+      akari.continueWork({
+        workId,
+        permission: chosen,
+        prompt,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      }),
+    );
     setSending(false);
-    if (ok) setPrompt('');
+    if (ok) {
+      setPrompt('');
+      attach.clear();
+    }
   };
+
+  // 適用で変わったファイルを、その実行の「変更したファイル」に足す（保存は変更記録が正本）
+  const onApplied = useCallback(
+    (runId: string, r: ApplyResult) => {
+      pending.current = pending.current.map((e) =>
+        e.type === 'run-end' && e.runId === runId ? { ...e, changedFiles: r.changedFiles } : e,
+      );
+      flush();
+    },
+    [flush],
+  );
+
+  // 実行が終わったら、ファイルと git の様子を読み直す
+  const ends = timeline.items.filter((i) => i.kind === 'run-end').length;
+  const seenEnds = useRef<number | null>(null);
+  useEffect(() => {
+    if (!view) return;
+    if (seenEnds.current !== null && ends > seenEnds.current) void repo.reload();
+    seenEnds.current = ends;
+  }, [ends, view, repo]);
 
   // Esc で止める（Chat と同じ）
   useEffect(() => {
@@ -453,150 +528,195 @@ function WorkRun({ workId }: { workId: string }) {
     RunEndItem | undefined;
 
   return (
-    <main className="chat work" aria-label={title}>
-      <header className="chat-header">
-        <h1 className="chat-title">{title}</h1>
-        {view ? (
-          <p className="work-folder mono" title={view.workspace}>
-            {view.workspace}
-          </p>
+    <CodeLayout
+      workspace={workspace}
+      repo={repo}
+      showFiles={showFiles}
+      right={right}
+      onRight={setRight}
+      onAttach={(path) => void attach.addPath(path)}
+      apply={{ workId, onApplied }}
+    >
+      <main className="chat work" aria-label={title}>
+        <header className="chat-header work-header">
+          <div className="work-header-text">
+            <h1 className="chat-title">{title}</h1>
+            {view ? (
+              <p className="work-folder mono" title={view.workspace}>
+                {view.workspace}
+              </p>
+            ) : null}
+          </div>
+          {workspace ? <FilesToggle shown={showFiles} onChange={setShowFiles} /> : null}
+        </header>
+        {running?.permission === 'full' ? (
+          <div className="full-auto-bar" role="status">
+            全部自動で実行中: 編集とコマンドをたずねずに行っています（削除はたずねます）。
+          </div>
         ) : null}
-      </header>
-      {running?.permission === 'full' ? (
-        <div className="full-auto-bar" role="status">
-          全部自動で実行中: 編集とコマンドをたずねずに行っています（削除はたずねます）。
+        <div
+          className="chat-scroll"
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          }}
+        >
+          <div className="chat-column">
+            {loadError ? <Banner kind="error" error={loadError} /> : null}
+            {view?.fromStore && timeline.items.length > 0 ? (
+              <p className="settings-hint work-restored">
+                保存した記録から表示しています。承認のやり取りと、承認の前に見せた差分は保存していないため出ません。
+              </p>
+            ) : null}
+            {timeline.items.map((item) => {
+              switch (item.kind) {
+                case 'run-start':
+                  return <RunStart key={item.key} item={item} />;
+                case 'user':
+                  return (
+                    <div key={item.key} className="msg">
+                      {item.attachments.length > 0 ? (
+                        <ul className="msg-attachments" aria-label="付けたファイル">
+                          {item.attachments.map((a, i) => (
+                            <li key={i} className="attachment-chip">
+                              <span className="attachment-icon" aria-hidden="true">
+                                📄
+                              </span>
+                              <span className="attachment-name mono" title={a.name}>
+                                {a.name}
+                              </span>
+                              <span className="attachment-size">
+                                {formatBytes(a.bytes)}
+                                {a.truncated ? '・先頭だけ送りました' : ''}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      <UserBubble text={item.text} />
+                    </div>
+                  );
+                case 'reasoning':
+                  return <Reasoning key={item.key} text={item.text} />;
+                case 'text':
+                  return (
+                    <div key={item.key} className="msg work-text">
+                      <CodeApplyContext.Provider
+                        value={{
+                          onApply: (path, content) => {
+                            if (item.runId)
+                              setRight({ kind: 'apply', runId: item.runId, path, content });
+                          },
+                          disabledReason: running
+                            ? '実行が終わってから適用できます'
+                            : item.runId
+                              ? null
+                              : 'どの実行の応答か分からないため、適用できません',
+                        }}
+                      >
+                        <Markdown text={item.text} />
+                      </CodeApplyContext.Provider>
+                    </div>
+                  );
+                case 'notice':
+                  return (
+                    <p key={item.key} className={`work-notice work-notice-${item.level}`}>
+                      {item.level === 'warn' ? '! ' : ''}
+                      {item.message}
+                    </p>
+                  );
+                case 'tool':
+                  return (
+                    <ToolRow
+                      key={item.key}
+                      item={item}
+                      live={running !== null}
+                      onDecide={(d, feedback) => approve(item.callId, d, feedback)}
+                    />
+                  );
+                case 'run-end':
+                  return (
+                    <RunEnd
+                      key={item.key}
+                      item={item}
+                      workId={workId}
+                      latest={item === lastEnd}
+                      busy={running !== null}
+                      onUndone={() => void repo.reload()}
+                    />
+                  );
+              }
+            })}
+          </div>
         </div>
-      ) : null}
-      <div
-        className="chat-scroll"
-        ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-      >
-        <div className="chat-column">
-          {loadError ? <Banner kind="error" error={loadError} /> : null}
-          {view?.fromStore && timeline.items.length > 0 ? (
-            <p className="settings-hint work-restored">
-              保存した記録から表示しています。承認のやり取りと、承認の前に見せた差分は保存していないため出ません。
-            </p>
-          ) : null}
-          {timeline.items.map((item) => {
-            switch (item.kind) {
-              case 'run-start':
-                return <RunStart key={item.key} item={item} />;
-              case 'user':
-                return (
-                  <div key={item.key} className="msg">
-                    <UserBubble text={item.text} />
-                  </div>
-                );
-              case 'reasoning':
-                return <Reasoning key={item.key} text={item.text} />;
-              case 'text':
-                return (
-                  <div key={item.key} className="msg work-text">
-                    <Markdown text={item.text} />
-                  </div>
-                );
-              case 'notice':
-                return (
-                  <p key={item.key} className={`work-notice work-notice-${item.level}`}>
-                    {item.level === 'warn' ? '! ' : ''}
-                    {item.message}
-                  </p>
-                );
-              case 'tool':
-                return (
-                  <ToolRow
-                    key={item.key}
-                    item={item}
-                    live={running !== null}
-                    onDecide={(d, feedback) => approve(item.callId, d, feedback)}
+        <div className="chat-bottom">
+          <div className="chat-column">
+            <div aria-live="polite" className="status-region">
+              {running ? (
+                <div className="work-status">
+                  {waiting ? (
+                    <span className="work-waiting">
+                      承認待ち: 「{waiting.name}」を行ってよいか、上の枠で選んでください
+                    </span>
+                  ) : (
+                    <span className="waiting">
+                      <LampIcon className="lamp-pulse" />
+                      実行中…
+                    </span>
+                  )}
+                  <button type="button" className="btn btn-stop btn-small" onClick={stop}>
+                    止める
+                    <kbd className="kbd">Esc</kbd>
+                  </button>
+                </div>
+              ) : null}
+              {actionError ? <Banner kind="error" error={actionError} /> : null}
+            </div>
+            {view ? (
+              <div className="work-continue">
+                <label htmlFor="work-continue" className="visually-hidden">
+                  続けて指示する
+                </label>
+                <WorkComposer
+                  id="work-continue"
+                  rows={2}
+                  value={prompt}
+                  disabled={running !== null}
+                  placeholder={
+                    running
+                      ? '実行が終わると、続けて指示できます'
+                      : '続けて指示する（同じ作業フォルダで）'
+                  }
+                  onChange={setPrompt}
+                  onSubmit={() => void send()}
+                  submitOnEnter
+                  files={repo.listing?.files ?? []}
+                  attach={attach}
+                  canUseWorkspace={workspace !== null}
+                />
+                <div className="work-continue-row">
+                  <PermissionPicker
+                    name="work-continue-permission"
+                    value={chosen}
+                    onChange={setPermission}
+                    compact
                   />
-                );
-              case 'run-end':
-                return (
-                  <RunEnd
-                    key={item.key}
-                    item={item}
-                    workId={workId}
-                    latest={item === lastEnd}
-                    busy={running !== null}
-                  />
-                );
-            }
-          })}
-        </div>
-      </div>
-      <div className="chat-bottom">
-        <div className="chat-column">
-          <div aria-live="polite" className="status-region">
-            {running ? (
-              <div className="work-status">
-                {waiting ? (
-                  <span className="work-waiting">
-                    承認待ち: 「{waiting.name}」を行ってよいか、上の枠で選んでください
-                  </span>
-                ) : (
-                  <span className="waiting">
-                    <LampIcon className="lamp-pulse" />
-                    実行中…
-                  </span>
-                )}
-                <button type="button" className="btn btn-stop btn-small" onClick={stop}>
-                  止める
-                  <kbd className="kbd">Esc</kbd>
-                </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={prompt.trim() === '' || running !== null || sending}
+                    onClick={() => void send()}
+                  >
+                    {sending ? '準備しています…' : '送る'}
+                  </button>
+                </div>
               </div>
             ) : null}
-            {actionError ? <Banner kind="error" error={actionError} /> : null}
           </div>
-          {view ? (
-            <div className="work-continue">
-              <label htmlFor="work-continue" className="visually-hidden">
-                続けて指示する
-              </label>
-              <textarea
-                id="work-continue"
-                rows={2}
-                value={prompt}
-                disabled={running !== null}
-                placeholder={
-                  running
-                    ? '実行が終わると、続けて指示できます'
-                    : '続けて指示する（同じ作業フォルダで）'
-                }
-                onChange={(e) => setPrompt(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-              />
-              <div className="work-continue-row">
-                <PermissionPicker
-                  name="work-continue-permission"
-                  value={chosen}
-                  onChange={setPermission}
-                  compact
-                />
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={prompt.trim() === '' || running !== null || sending}
-                  onClick={() => void send()}
-                >
-                  {sending ? '準備しています…' : '送る'}
-                </button>
-              </div>
-            </div>
-          ) : null}
         </div>
-      </div>
-    </main>
+      </main>
+    </CodeLayout>
   );
 }
 
@@ -778,35 +898,14 @@ function PreviewBox({ preview }: { preview: WorkPreview }) {
   }
 }
 
-/** 統一差分を、足した行・消した行が色と記号の両方で分かるように出す。 */
-function DiffText({ diff }: { diff: string }) {
-  const lines = diff.split('\n');
-  return (
-    <pre className="diff" aria-label="差分">
-      {lines.map((l, i) => {
-        const cls =
-          l.startsWith('+++') || l.startsWith('---')
-            ? 'diff-file'
-            : l.startsWith('@@')
-              ? 'diff-hunk'
-              : l.startsWith('+')
-                ? 'diff-add'
-                : l.startsWith('-')
-                  ? 'diff-del'
-                  : '';
-        return (
-          <span key={i} className={cls}>
-            {l}
-            {'\n'}
-          </span>
-        );
-      })}
-    </pre>
-  );
-}
-
 /** 実行の終わり。変えたファイル・差分・「すべて元に戻す」（05-agent.md「変更記録と取り消し」）。 */
-function RunEnd(props: { item: RunEndItem; workId: string; latest: boolean; busy: boolean }) {
+function RunEnd(props: {
+  item: RunEndItem;
+  workId: string;
+  latest: boolean;
+  busy: boolean;
+  onUndone: () => void;
+}) {
   const { item, workId } = props;
   const [diffs, setDiffs] = useState<FileDiffView[] | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -835,6 +934,7 @@ function RunEnd(props: { item: RunEndItem; workId: string; latest: boolean; busy
     if (r.ok) {
       setUndo(r.value);
       setDiffs(null);
+      props.onUndone();
     } else setError(r.error);
   };
 

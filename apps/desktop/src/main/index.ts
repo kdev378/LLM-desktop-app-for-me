@@ -25,9 +25,13 @@ import {
   type WorkDecision,
   type WorkPermission,
   type WorkPush,
+  type ApplyRequest,
+  type FileRef,
+  type WorkAttachmentInput,
 } from '../shared/api.js';
 import { ChatService, toUiError, UserFacingError } from './chat.js';
 import { WorkService } from './work.js';
+import { CodeService } from './code.js';
 import {
   SettingsService,
   asAppearance,
@@ -159,7 +163,7 @@ async function main(): Promise<void> {
   await app.whenReady();
   restrictSession(logger);
   registerAppProtocol(logger);
-  registerIpc(chat, work, settings, new ToolSettings(root, logger), logger);
+  registerIpc(chat, work, new CodeService(root), settings, new ToolSettings(root, logger), logger);
   mainWindow = createWindow(config?.ui.theme ?? 'system');
 
   app.on('activate', () => {
@@ -258,6 +262,7 @@ function registerAppProtocol(logger: Logger): void {
 function registerIpc(
   chat: ChatService,
   work: WorkService,
+  code: CodeService,
   settings: SettingsService,
   tools: ToolSettings,
   logger: Logger,
@@ -333,6 +338,7 @@ function registerIpc(
       workspace: asString(r.workspace, 4096),
       permission: asString(r.permission, 16) as WorkPermission,
       prompt: asString(r.prompt, 100_000),
+      ...asWorkAttachments(r.attachments),
     });
   });
   handle(CHANNELS.continueWork, (_e, raw) => {
@@ -341,6 +347,7 @@ function registerIpc(
       workId: asString(r.workId, 64),
       permission: asString(r.permission, 16) as WorkPermission,
       prompt: asString(r.prompt, 100_000),
+      ...asWorkAttachments(r.attachments),
     });
   });
   handle(CHANNELS.approveWork, (_e, raw) => {
@@ -365,6 +372,19 @@ function registerIpc(
     const r = asRecord(raw);
     return work.diff({ workId: asString(r.workId, 64), runId: asString(r.runId, 64) });
   });
+  // Code の画面（11-roadmap.md「P8b」）
+  handle(CHANNELS.previewApply, (_e, raw) => work.previewApply(asApplyRequest(raw)));
+  handle(CHANNELS.applyCode, (_e, raw) => {
+    const r = asRecord(raw);
+    return work.apply({
+      ...asApplyRequest(raw),
+      expected: r.expected === null ? null : asString(r.expected, 200),
+    });
+  });
+  handle(CHANNELS.listCodeFiles, (_e, dir) => code.files(asString(dir, 4096)));
+  handle(CHANNELS.codeDiff, (_e, dir) => code.diff(asString(dir, 4096)));
+  handle(CHANNELS.readCodeFile, (_e, raw) => code.read(asFileRef(raw)));
+  handle(CHANNELS.checkWorkFile, (_e, raw) => code.checkFile(asFileRef(raw)));
   handle(CHANNELS.stop, (_e, runId) => {
     chat.stop(asString(runId, 64));
     return null;
@@ -463,6 +483,41 @@ function asSendRequest(raw: unknown): SendRequest {
     });
   }
   return { conversationId, text, attachments: r.attachments.map(asAttachment) };
+}
+
+function asFileRef(raw: unknown): FileRef {
+  const r = asRecord(raw);
+  return { workspace: asString(r.workspace, 4096), path: asString(r.path, 4096) };
+}
+
+function asApplyRequest(raw: unknown): ApplyRequest {
+  const r = asRecord(raw);
+  return {
+    workId: asString(r.workId, 64),
+    runId: asString(r.runId, 64),
+    path: asString(r.path, 4096),
+    content: asString(r.content, 4 * 1024 * 1024),
+  };
+}
+
+/** 作業に付けるファイル。作業フォルダのものはパス、外から付けたものは中身。 */
+function asWorkAttachments(raw: unknown): { attachments?: WorkAttachmentInput[] } {
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) throw new Error('引数の形が正しくありません。');
+  if (raw.length > IPC_MAX_ATTACHMENTS) {
+    throw new UserFacingError({ message: `添付は1回に ${IPC_MAX_ATTACHMENTS} 個までです。` });
+  }
+  return {
+    attachments: raw.map((a): WorkAttachmentInput => {
+      const r = asRecord(a);
+      if (r.kind === 'workspace') return { kind: 'workspace', path: asString(r.path, 4096) };
+      if (r.kind === 'data') {
+        const { name, data } = asAttachment(r);
+        return { kind: 'data', name, data };
+      }
+      throw new Error('引数の形が正しくありません。');
+    }),
+  };
 }
 
 /** 設定（attachments）で許せる最大。これを超えるものは、設定に関係なく受け取らない。 */

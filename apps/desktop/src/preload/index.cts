@@ -3,6 +3,7 @@ import type {
   AkariApi,
   ChatEvent,
   WorkPush,
+  WorkAttachmentInput,
   EndpointInput,
   KeyInput,
   McpInput,
@@ -68,6 +69,12 @@ const CH: typeof ChannelList = {
   stopWork: 'akari:work:stop',
   undoWork: 'akari:work:undo',
   diffWork: 'akari:work:diff',
+  previewApply: 'akari:work:preview-apply',
+  applyCode: 'akari:work:apply',
+  listCodeFiles: 'akari:code:files',
+  codeDiff: 'akari:code:diff',
+  readCodeFile: 'akari:code:read',
+  checkWorkFile: 'akari:code:check-file',
   workEvent: 'akari:work-event',
 };
 
@@ -210,12 +217,14 @@ const api: AkariApi = {
       workspace: req.workspace,
       permission: req.permission,
       prompt: req.prompt,
+      ...(req.attachments ? { attachments: req.attachments.map(copyWorkAttachment) } : {}),
     }),
   continueWork: (req) =>
     ipcRenderer.invoke(CH.continueWork, {
       workId: req.workId,
       permission: req.permission,
       prompt: req.prompt,
+      ...(req.attachments ? { attachments: req.attachments.map(copyWorkAttachment) } : {}),
     }),
   approveWork: (req) =>
     ipcRenderer.invoke(CH.approveWork, {
@@ -227,6 +236,27 @@ const api: AkariApi = {
   stopWork: (workId) => ipcRenderer.invoke(CH.stopWork, workId),
   undoWork: (ref) => ipcRenderer.invoke(CH.undoWork, { workId: ref.workId, runId: ref.runId }),
   diffWork: (ref) => ipcRenderer.invoke(CH.diffWork, { workId: ref.workId, runId: ref.runId }),
+  previewApply: (req) =>
+    ipcRenderer.invoke(CH.previewApply, {
+      workId: req.workId,
+      runId: req.runId,
+      path: req.path,
+      content: req.content,
+    }),
+  applyCode: (req) =>
+    ipcRenderer.invoke(CH.applyCode, {
+      workId: req.workId,
+      runId: req.runId,
+      path: req.path,
+      content: req.content,
+      expected: req.expected,
+    }),
+  listCodeFiles: (workspace) => ipcRenderer.invoke(CH.listCodeFiles, workspace),
+  codeDiff: (workspace) => ipcRenderer.invoke(CH.codeDiff, workspace),
+  readCodeFile: (ref) =>
+    ipcRenderer.invoke(CH.readCodeFile, { workspace: ref.workspace, path: ref.path }),
+  checkWorkFile: (ref) =>
+    ipcRenderer.invoke(CH.checkWorkFile, { workspace: ref.workspace, path: ref.path }),
   onWorkEvent: (listener) => {
     const wrapped = (_e: electron.IpcRendererEvent, push: WorkPush) => listener(push);
     ipcRenderer.on(CH.workEvent, wrapped);
@@ -244,3 +274,9 @@ const api: AkariApi = {
 };
 
 contextBridge.exposeInMainWorld('akari', Object.freeze(api));
+
+function copyWorkAttachment(a: WorkAttachmentInput): WorkAttachmentInput {
+  return a.kind === 'workspace'
+    ? { kind: 'workspace', path: a.path }
+    : { kind: 'data', name: a.name, data: a.data };
+}

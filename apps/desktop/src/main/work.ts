@@ -2,6 +2,9 @@ import fs from 'node:fs/promises';
 import {
   ChangeJournal,
   ConversationStore,
+  applyContent,
+  attachmentLimits,
+  previewApply,
   Session,
   Workspace,
   agentExtraTools,
@@ -24,7 +27,9 @@ import {
   windowTokensFor,
   type ApprovalOption,
   type Config,
+  type AttachmentLimits,
   type Conversation,
+  type FilePart,
   type Logger,
   type ResolvedEndpoint,
   type RunEvent,
@@ -32,6 +37,10 @@ import {
   type ToolPreview,
 } from '@akari/core';
 import type {
+  ApplyConfirm,
+  ApplyPreviewView,
+  ApplyRequest,
+  ApplyResult,
   ApproveRequest,
   ContinueWorkRequest,
   FileDiffView,
@@ -40,6 +49,8 @@ import type {
   StartWorkRequest,
   StartWorkResult,
   UndoView,
+  WorkAttachmentInput,
+  WorkAttachmentView,
   WorkChoice,
   WorkDecision,
   WorkEvent,
@@ -50,6 +61,7 @@ import type {
   WorkView,
 } from '../shared/api.js';
 import { UserFacingError, toUiError } from './chat.js';
+import { checkWorkText, openWorkspace, readWorkspaceAttachment } from './code.js';
 
 /**
  * デスクトップの「作業」（エージェント実行）。仕様: docs/spec/11-roadmap.md「P8 の設計」、05-agent.md
@@ -195,6 +207,8 @@ export class WorkService {
     const permission = checkPermission(req.permission);
     const workspace = await this.openWorkspace(req.workspace);
     const setup = await this.setup();
+    // 付けたファイルは送るときに読む。読めないものがあれば始めない（黙って外さない）
+    const files = await readAttachments(req.attachments, workspace, setup.config);
     // 準備ができてから会話を作る（失敗して空の作業が残らないように）
     return this.launch(
       () =>
@@ -207,6 +221,7 @@ export class WorkService {
       permission,
       prompt,
       setup,
+      files,
     );
   }
 
@@ -227,7 +242,8 @@ export class WorkService {
       }
       const workspace = await this.openWorkspace(conv.header.workspace);
       const setup = await this.setup();
-      return await this.launch(async () => conv, workspace, permission, prompt, setup);
+      const files = await readAttachments(req.attachments, workspace, setup.config);
+      return await this.launch(async () => conv, workspace, permission, prompt, setup, files);
     } finally {
       this.starting.delete(id);
     }
@@ -295,6 +311,62 @@ export class WorkService {
     }));
   }
 
+  /** 「このファイルへ適用」の差分。応答を出した実行の作業フォルダで見る。 */
+  async previewApply(req: ApplyRequest): Promise<ApplyPreviewView> {
+    const { workspace } = await this.applyTarget(req);
+    try {
+      const p = await previewApply(workspace, req.path, req.content);
+      const truncated = p.diff.length > DIFF_KEEP;
+      return {
+        path: p.path,
+        exists: p.exists,
+        diff: truncated ? p.diff.slice(0, DIFF_KEEP) : p.diff,
+        truncated,
+        unchanged: p.unchanged,
+        expected: p.beforeSha256,
+      };
+    } catch (err) {
+      throw new UserFacingError(toUiError(err));
+    }
+  }
+
+  /** 書く。その実行の変更記録に入れるので、「すべて元に戻す」で戻せる。 */
+  async apply(req: ApplyConfirm): Promise<ApplyResult> {
+    const { workspace, journal } = await this.applyTarget(req);
+    try {
+      const changedFiles = await applyContent(
+        workspace,
+        journal,
+        req.path,
+        req.content,
+        req.expected,
+      );
+      const path = changedFiles[0] ?? req.path;
+      this.logger.info('desktop.work.apply', { workId: req.workId, runId: req.runId });
+      return { path, changedFiles };
+    } catch (err) {
+      throw new UserFacingError(toUiError(err));
+    }
+  }
+
+  private async applyTarget(
+    req: ApplyRequest,
+  ): Promise<{ workspace: Workspace; journal: ChangeJournal }> {
+    const id = checkId(req.workId);
+    if (this.active.has(id) || this.starting.has(id)) {
+      throw new UserFacingError({
+        message: '実行中は適用できません。終わってから適用してください。',
+      });
+    }
+    const journal = await this.journalFor(req);
+    const conv = await this.openStored(id);
+    if (!conv.header.workspace) {
+      throw new UserFacingError({ message: 'この作業には作業フォルダの記録がありません。' });
+    }
+    const workspace = await this.openWorkspace(conv.header.workspace);
+    return { workspace, journal };
+  }
+
   // ---------------- 実行 ----------------
 
   private async setup(): Promise<Setup> {
@@ -327,6 +399,7 @@ export class WorkService {
     permission: WorkPermission,
     prompt: string,
     { config, endpoint, provider, model }: Setup,
+    files: ReadAttachment[],
   ): Promise<StartWorkResult> {
     const scope = 'all' as const;
     const toolNames = toolNamesFor(scope);
@@ -355,8 +428,17 @@ export class WorkService {
 
     let live: ActiveWork;
     let session: Session;
+    let parts: FilePart[];
     try {
       const conv = await getConversation();
+      // 付けたファイルは会話の添付として写しを残す（07-data.md「添付」。CLI で続けても同じ中身が渡る）
+      const limits = attachmentLimits(config.attachments);
+      parts = [];
+      for (const f of files) {
+        parts.push(
+          (await conv.saveAttachment(f.name, f.data, limits, { keepPath: f.keepPath })) as FilePart,
+        );
+      }
       const compaction = conv.latestCompaction();
       const reasoning = config.generation.reasoning;
       session = Session.create({
@@ -414,7 +496,15 @@ export class WorkService {
       })),
       ...prepared.notices.map((n): WorkEvent => ({ type: 'notice', ...n })),
     ];
-    live.done = this.drive(live, session, permission, prompt, decision.mode === 'prompted', notices)
+    live.done = this.drive(
+      live,
+      session,
+      permission,
+      prompt,
+      parts,
+      decision.mode === 'prompted',
+      notices,
+    )
       .catch((err) => this.logger.warn('desktop.work.crashed', { message: String(err) }))
       .finally(async () => {
         await prepared.close();
@@ -429,6 +519,7 @@ export class WorkService {
     session: Session,
     permission: WorkPermission,
     prompt: string,
+    parts: FilePart[],
     prompted: boolean,
     notices: WorkEvent[],
   ): Promise<void> {
@@ -441,7 +532,7 @@ export class WorkService {
     };
     let ended = false;
     try {
-      for await (const ev of session.send(prompt)) {
+      for await (const ev of session.send(prompt, { attachments: parts })) {
         if (ev.type === 'text-delta') {
           const shown = filter ? filter.feed(ev.text) : ev.text;
           if (shown !== '') this.push(live, { type: 'text', text: shown });
@@ -453,7 +544,11 @@ export class WorkService {
         const mapped = this.toWorkEvent(ev, permission, session.runId);
         if (mapped) this.push(live, mapped);
         if (ev.type === 'run-start') {
-          this.push(live, { type: 'user', text: prompt });
+          this.push(live, {
+            type: 'user',
+            text: prompt,
+            ...(parts.length > 0 ? { attachments: parts.map(attachmentView) } : {}),
+          });
           for (const n of notices) this.push(live, n);
           if (live.stopRequested) session.abort();
         }
@@ -650,18 +745,8 @@ export class WorkService {
     return conv;
   }
 
-  private async openWorkspace(dir: string): Promise<Workspace> {
-    if (typeof dir !== 'string' || dir.trim() === '') {
-      throw new UserFacingError({ message: '作業フォルダを選んでください。' });
-    }
-    try {
-      return await Workspace.open(dir, this.root);
-    } catch (err) {
-      throw new UserFacingError({
-        message: err instanceof Error ? err.message : String(err),
-        hint: '作業フォルダには、そのプロジェクトのフォルダを選んでください（ホームやドライブ全体は選べません）。',
-      });
-    }
+  private openWorkspace(dir: string): Promise<Workspace> {
+    return openWorkspace(dir, this.root);
   }
 
   private async journalFor(ref: RunRef): Promise<ChangeJournal> {
@@ -703,6 +788,42 @@ type Setup = {
   model: string;
 };
 
+type ReadAttachment = { name: string; data: Uint8Array; keepPath: boolean };
+
+/**
+ * 付けたファイルを読む（11-roadmap.md「P8b」）。作業フォルダのものは道具と同じ規則で読み、
+ * 外から付けたものは画面が読んだ中身を使う。どちらもテキストだけ。
+ */
+async function readAttachments(
+  inputs: WorkAttachmentInput[] | undefined,
+  workspace: Workspace,
+  config: Config,
+): Promise<ReadAttachment[]> {
+  if (!inputs || inputs.length === 0) return [];
+  const limits: AttachmentLimits = attachmentLimits(config.attachments);
+  if (inputs.length > limits.perMessage) {
+    throw new UserFacingError({
+      message: `添付は1回に ${limits.perMessage} 個までです。`,
+      hint: '上限は設定の attachments.perMessage で変えられます。',
+    });
+  }
+  const out: ReadAttachment[] = [];
+  for (const a of inputs) {
+    if (a.kind === 'workspace') {
+      const f = await readWorkspaceAttachment(workspace, a.path, limits);
+      out.push({ name: f.name, data: f.data, keepPath: true });
+    } else {
+      checkWorkText(a.name, a.data, limits);
+      out.push({ name: a.name, data: a.data, keepPath: false });
+    }
+  }
+  return out;
+}
+
+function attachmentView(p: FilePart): WorkAttachmentView {
+  return { name: p.name, bytes: p.bytes, truncated: p.truncated };
+}
+
 /** 保存した1件を、表示の出来事へ。 */
 function storedEvents(m: StoredMessage): WorkEvent[] {
   const out: WorkEvent[] = [];
@@ -711,7 +832,16 @@ function storedEvents(m: StoredMessage): WorkEvent[] {
     if (m.meta.source === 'akari') {
       out.push({ type: 'notice', level: 'info', message: textOf(m.content) });
     } else {
-      out.push({ type: 'user', text: textOf(m.content) });
+      const files = m.content.filter((c): c is FilePart => c.type === 'file');
+      const text = m.content
+        .filter((c) => c.type === 'text')
+        .map((c) => (c as { text: string }).text)
+        .join('');
+      out.push({
+        type: 'user',
+        text,
+        ...(files.length > 0 ? { attachments: files.map(attachmentView) } : {}),
+      });
     }
     return out;
   }

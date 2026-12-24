@@ -2020,3 +2020,337 @@ select {
   justify-content: space-between;
   gap: var(--space-2);
 }
+
+/* ---- Code の画面（P8b）: 左=ファイル、中央=作業、右=中身・差分・適用 ---- */
+
+.code-layout {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.code-layout > .chat {
+  min-width: 0;
+}
+
+.work-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.work-header-text {
+  min-width: 0;
+}
+
+.code-files {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 260px;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.code-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  /* 左上はサイドバーの開閉ボタンが重なるので空ける */
+  min-height: 52px;
+  padding: 10px var(--space-3) var(--space-1) 52px;
+}
+
+.code-root {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-git {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-3) var(--space-2);
+}
+
+.code-branch {
+  overflow: hidden;
+  color: var(--text-sub);
+  font-family: var(--font-mono);
+  font-size: 0.857rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-git-problem {
+  padding: 0 var(--space-3);
+}
+
+.code-filter {
+  margin: 0 var(--space-3) var(--space-2);
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.code-tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--space-1) var(--space-3);
+}
+
+.code-tree > .settings-hint {
+  padding: 0 var(--space-2);
+}
+
+.tree-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-file {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-small);
+}
+
+.tree-file:hover,
+.tree-dir:hover {
+  background: var(--hover);
+}
+
+.tree-file.is-selected {
+  background: var(--selected);
+  font-weight: 600;
+}
+
+.tree-row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  padding-right: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.929rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-dir {
+  width: 100%;
+}
+
+.tree-caret {
+  width: 10px;
+  color: var(--text-sub);
+}
+
+.tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-dot {
+  margin-left: auto;
+  color: var(--warn);
+  font-size: 0.643rem;
+}
+
+.git-mark {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.786rem;
+  font-weight: 700;
+}
+
+.git-mark-mod {
+  color: var(--warn);
+}
+
+.git-mark-add,
+.git-mark-new {
+  color: var(--success);
+}
+
+.git-mark-del,
+.git-mark-conflict {
+  color: var(--danger);
+}
+
+.tree-attach {
+  visibility: hidden;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 22px;
+  font-size: 0.857rem;
+}
+
+.tree-file:hover .tree-attach,
+.tree-file:focus-within .tree-attach {
+  visibility: visible;
+}
+
+.code-right {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 min(46%, 640px);
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* 幅が足りないときは、右の欄を作業の上に重ねる（作業の欄を潰さない） */
+@container (max-width: 980px) {
+  .code-right {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
+    width: min(92%, 560px);
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
+  }
+}
+
+.code-right-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 10px var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.code-right-title {
+  overflow: hidden;
+  margin: 0;
+  font-size: 0.929rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-right-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.code-right-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3);
+}
+
+.code-file-actions {
+  justify-content: space-between;
+  margin-bottom: var(--space-2);
+}
+
+.code-file-text {
+  margin: 0;
+  padding: var(--space-3);
+  overflow-x: auto;
+  border-radius: var(--radius-small);
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.apply-view > p:first-child,
+.apply-done p {
+  margin-top: 0;
+}
+
+/* 作業の入力欄（添付と @ の候補） */
+
+.work-composer {
+  position: relative;
+  border-radius: var(--radius-small);
+}
+
+.work-composer-drop {
+  outline: 2px dashed var(--accent);
+  outline-offset: 4px;
+}
+
+.work-composer-input {
+  position: relative;
+}
+
+.mention-list {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 10;
+  width: min(100%, 520px);
+  max-height: 260px;
+  margin: 0;
+  padding: var(--space-1);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  list-style: none;
+}
+
+.mention-list li {
+  padding: 5px var(--space-2);
+  overflow: hidden;
+  border-radius: 8px;
+  font-size: 0.929rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mention-list li.is-active,
+.mention-list li:hover {
+  background: var(--selected);
+}
+
+.work-composer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-1);
+}
+
+.work-attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.work-composer .composer-attachments {
+  margin-top: var(--space-2);
+}
+
+.work-attach-summary {
+  margin: var(--space-1) 0 0;
+}
