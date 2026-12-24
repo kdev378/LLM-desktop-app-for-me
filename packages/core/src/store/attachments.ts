@@ -165,6 +165,17 @@ export function cleanAttachmentName(name: string): string {
   return (cleaned === '' ? '名前のないファイル' : cleaned).slice(0, 200);
 }
 
+/** 作業フォルダのファイルの名前（相対パス）。区切りを `/` に揃え、制御文字を落とす。 */
+export function cleanAttachmentPath(rel: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = rel
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .split(/[\\/]+/)
+    .filter((s) => s !== '' && s !== '.')
+    .join('/');
+  return (cleaned === '' ? '名前のないファイル' : cleaned).slice(0, 300);
+}
+
 /** dataRef がその会話の添付を指しているか（会話の外のファイルを読ませない）。 */
 export function isSafeDataRef(conversationId: string, ref: string): boolean {
   const prefix = `${conversationId}.files/`;

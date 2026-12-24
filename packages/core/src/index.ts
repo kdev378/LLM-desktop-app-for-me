@@ -145,6 +145,17 @@ export {
 } from './tools/walk.js';
 export { commandScope, matchesDenied, findDeleteCommand, HeadTail } from './tools/command.js';
 export {
+  listRepoFiles,
+  gitStatus,
+  gitDiff,
+  REPO_MAX_FILES,
+  type RepoListing,
+  type GitInfo,
+  type GitFileStatus,
+  type GitDiff,
+} from './tools/repo.js';
+export { previewApply, applyContent, type ApplyPreview } from './agent/apply.js';
+export {
   ChangeJournal,
   pruneBackups,
   sha256OfFile,
@@ -290,6 +301,7 @@ export { toApiMessages, toTranscript, resolveImages } from './store/replay.js';
 export {
   classifyAttachment,
   cleanAttachmentName,
+  cleanAttachmentPath,
   formatBytes,
   isSafeDataRef,
   ATTACHMENT_LIMITS,

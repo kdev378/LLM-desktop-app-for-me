@@ -11,6 +11,7 @@ import type { ConversationRecorder, InflightPartial, RecordedMessage } from '../
 import {
   classifyAttachment,
   cleanAttachmentName,
+  cleanAttachmentPath,
   imageMarker,
   isSafeDataRef,
   renderFileForModel,
@@ -319,9 +320,11 @@ export class Conversation {
     name: string,
     data: Uint8Array,
     limits?: AttachmentLimits,
+    opts: { keepPath?: boolean } = {},
   ): Promise<ImagePart | FilePart> {
     this.assertWritable();
-    const shown = cleanAttachmentName(name);
+    // 作業フォルダのファイルは、どこのファイルかをモデルが分かるよう相対パスごと名前にする
+    const shown = opts.keepPath ? cleanAttachmentPath(name) : cleanAttachmentName(name);
     const c = classifyAttachment(shown, data, limits);
     if (c.kind === 'unsupported') throw new AkariError('attachment.unsupported', c.reason);
     const dataRef = `${this.id}.files/${ulid()}.${c.ext}`;
@@ -604,7 +607,7 @@ function fromRecorded(
   if (m.role === 'user') {
     return {
       role: 'user',
-      content: text(m.text),
+      content: [...text(m.text), ...(m.attachments ?? [])],
       meta: { runId, ...(m.source ? { source: m.source } : {}) },
     };
   }

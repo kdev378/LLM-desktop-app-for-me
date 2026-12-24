@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ulid, shortId } from '../util/ids.js';
+import { renderFileForModel, type FilePart } from '../store/attachments.js';
 import { ChangeJournal, type UndoResult } from './journal.js';
 import { Workspace } from '../tools/workspace.js';
 import { selectTools, toolDefinitions, findTool } from '../tools/registry.js';
@@ -436,7 +437,14 @@ export class Session {
     return journal.undo();
   }
 
-  async *send(input: string): AsyncGenerator<RunEvent, void, void> {
+  /**
+   * 1回分の指示を送って実行する。`attachments` は付けたファイル（07-data.md「添付」）。
+   * 中身は利用者の発言の後ろに埋め込んで送り、記録には発言と別のパートで残す（保存から続けても同じ文になる）。
+   */
+  async *send(
+    input: string,
+    opts: { attachments?: FilePart[] } = {},
+  ): AsyncGenerator<RunEvent, void, void> {
     if (this.running) throw new Error('この会話では既に実行中です。');
     // 1回の送信を1つの実行にする。変更の記録と取り消しも1回ごと（17-interactive.md）
     if (this.sentOnce) this.currentRunId = ulid();
@@ -447,14 +455,17 @@ export class Session {
     this.controller = new AbortController();
 
     try {
-      yield* this.runLoop(input);
+      yield* this.runLoop(input, opts.attachments ?? []);
     } finally {
       this.running = false;
       this.pending.clear();
     }
   }
 
-  private async *runLoop(input: string): AsyncGenerator<RunEvent, void, void> {
+  private async *runLoop(
+    input: string,
+    attachments: FilePart[],
+  ): AsyncGenerator<RunEvent, void, void> {
     this.refusedInRun = false;
     // 「この実行中は許可」は文字どおりこの実行だけ。続けて送る使い方（対話画面）で持ち越さない
     this.sessionAllows.clear();
@@ -504,7 +515,7 @@ export class Session {
       };
     }
     yield* this.persist((r) => r.runStarted(this.runId));
-    yield* this.addUser(input);
+    yield* this.addUser(input, undefined, attachments);
 
     if (this.unknownTools.length > 0) {
       yield {
@@ -1375,11 +1386,25 @@ export class Session {
   }
 
   /** 利用者（または Akari）の発言を、生の記録と記録係の両方へ足す。 */
-  private async *addUser(text: string, source?: 'akari'): AsyncGenerator<RunEvent, void, void> {
+  private async *addUser(
+    text: string,
+    source?: 'akari',
+    attachments: FilePart[] = [],
+  ): AsyncGenerator<RunEvent, void, void> {
     const id = ulid();
-    this.entries.push({ id, role: 'user', text, ...(source ? { source } : {}) });
+    // 送る文は、保存から組み立てる場合（store の apiTextOf）と同じ形にする
+    const sent = [text, ...attachments.map(renderFileForModel)]
+      .filter((t) => t !== '')
+      .join('\n\n');
+    this.entries.push({ id, role: 'user', text: sent, ...(source ? { source } : {}) });
     yield* this.persist((r) =>
-      r.record(this.runId, { id, role: 'user', text, ...(source ? { source } : {}) }),
+      r.record(this.runId, {
+        id,
+        role: 'user',
+        text,
+        ...(source ? { source } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+      }),
     );
   }
 

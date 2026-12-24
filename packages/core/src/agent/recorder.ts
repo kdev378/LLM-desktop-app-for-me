@@ -1,6 +1,7 @@
 import type { FinishReason, ProviderError, ToolCallRequest, Usage } from '../provider/types.js';
 import type { RunEndReason } from './events.js';
 import type { Compaction } from '../context/digest.js';
+import type { FilePart } from '../store/attachments.js';
 
 /**
  * 実行エンジンが、やり取りを記録係へ渡すための口。仕様: docs/spec/04-chat.md
@@ -22,6 +23,8 @@ export type RecordedMessage = { id: string } & (
       text: string;
       /** Akari がモデルへ伝えた文（形式の誤りの指摘など）。利用者の発言ではない。 */
       source?: 'akari';
+      /** 付けたファイル（07-data.md「添付」と同じ形）。中身は本文と別に残す。 */
+      attachments?: FilePart[];
     }
   | {
       role: 'assistant';
