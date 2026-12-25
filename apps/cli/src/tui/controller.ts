@@ -28,7 +28,13 @@ import {
   windowTokensFor,
   type ToolScope,
 } from '../agent-setup.js';
-import { chatTurn, type ChatParams } from '@akari/core';
+import {
+  chatTurn,
+  chatSystemPrompt,
+  renderProjectFiles,
+  type ChatParams,
+  type ProjectContext,
+} from '@akari/core';
 import {
   createBlockFilter,
   describeContext,
@@ -136,6 +142,8 @@ export type ControllerOptions = {
   version: string;
   /** 起動までに出た注意（判定の経過など）。画面の最初に出す。 */
   startupNotes?: string[];
+  /** 続ける会話のプロジェクトの指示と資料。新しい会話（/new）にすると使わない。 */
+  projectContext?: ProjectContext;
 };
 
 /** 流す前に止める行数。これより長い道具の出力は、末尾だけを残す。 */
@@ -164,6 +172,7 @@ export class Controller {
   /** Web の道具（15-web.md）。最初の送信で作る（取得したページは画面を閉じるまで覚える）。 */
   private webTools: ToolSpec[] | null = null;
   private lastSandbox: string | null = null;
+  private projectContext: ProjectContext | null = null;
 
   private nextId = 1;
   private state: Snapshot;
@@ -184,8 +193,15 @@ export class Controller {
     this.conversation = opts.conversation;
     this.save = opts.save;
     this.setup = opts.setup;
+    this.projectContext = opts.projectContext ?? null;
     if (opts.setup.kind === 'agent') this.session = this.createSession(opts.conversation);
-    else this.messages = [...opts.conversation.history];
+    else {
+      const system = chatSystemPrompt(this.projectContext, undefined);
+      this.messages = [
+        ...(system ? [{ role: 'system' as const, content: system }] : []),
+        ...opts.conversation.history,
+      ];
+    }
 
     this.state = {
       items: [],
@@ -407,6 +423,12 @@ export class Controller {
           }
         : {}),
       permissionMode: setup.permission,
+      ...(this.projectContext
+        ? {
+            projectInstructions: this.projectContext.instructions,
+            projectFiles: renderProjectFiles(this.projectContext),
+          }
+        : {}),
       toolNames: toolNamesFor(setup.scope),
       extraTools: this.extraTools(setup.scope),
       maxSteps: setup.maxSteps,
@@ -950,6 +972,7 @@ export class Controller {
         settings: { endpointId: this.endpoint.id, model: this.model },
       },
     );
+    this.projectContext = null;
     if (this.setup.kind === 'agent') {
       this.session = this.createSession(this.conversation);
       this.lastRun = null;

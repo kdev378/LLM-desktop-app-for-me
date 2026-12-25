@@ -30,6 +30,10 @@ import {
   type ResolvedEndpoint,
   type RunEvent,
   type SandboxStatus,
+  ProjectStore,
+  attachmentLimits,
+  projectOfConversation,
+  renderProjectFiles,
 } from '@akari/core';
 import { ApiError } from './http.js';
 import {
@@ -440,6 +444,13 @@ export class RunManager {
         });
       }
       const compaction = conversation.latestCompaction();
+      // 続ける会話がプロジェクトに入っていれば、その指示と資料（06-work-and-code.md「P8c」）
+      const projects = new ProjectStore(this.opts.root);
+      const owner = await projectOfConversation(projects, conversation.header);
+      if (owner.notice) this.emit(runId, { type: 'notice', level: 'warn', message: owner.notice });
+      const projectContext = owner.project
+        ? await projects.context(owner.project, attachmentLimits(fresh.attachments))
+        : null;
       session = Session.create({
         provider,
         model,
@@ -456,6 +467,12 @@ export class RunManager {
           endpointId: endpoint.id,
         },
         permissionMode: record.permissionMode,
+        ...(projectContext
+          ? {
+              projectInstructions: projectContext.instructions,
+              projectFiles: renderProjectFiles(projectContext),
+            }
+          : {}),
         toolNames,
         extraTools: mcpTools,
         maxSteps: record.maxSteps,

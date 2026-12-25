@@ -1254,3 +1254,118 @@ test('デスクトップで画像を付けた会話を CLI で続けると、「
     server.close();
   }
 });
+
+test('プロジェクト: --project で中に始め、指示と資料がモデルへ渡る。続きでも効き、違うプロジェクトとは混ぜない', async () => {
+  const { ProjectStore } = await import('@akari/core');
+  const own = await fs.mkdtemp(path.join(os.tmpdir(), 'akari-cli-proj-'));
+  const work = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'akari-cli-proj-ws-')));
+  const bodies: Array<{ model: string; messages: Array<{ role: string; content: unknown }> }> = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          object: 'list',
+          data: [
+            { id: 'm', object: 'model' },
+            { id: 'proj-model', object: 'model' },
+          ],
+        }),
+      );
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      bodies.push(JSON.parse(body));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.end(chunk({ content: 'はい' }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const env = { AKARI_HOME: own };
+  const systemOf = (i: number) =>
+    String(bodies[i]!.messages.find((m) => m.role === 'system')?.content ?? '');
+  try {
+    await akari(
+      ['config', 'endpoints', 'add', '--name', 'p', '--url', url, '--model', 'm'],
+      undefined,
+      { env },
+    );
+    const { loadConfig } = await import('@akari/core');
+    const epId = (await loadConfig(own)).config.endpoints[0]!.id;
+    const projects = new ProjectStore(own);
+    const p = await projects.create({
+      name: '原稿',
+      instructions: 'PROJECT-RULE',
+      workspace: work,
+      defaults: { endpointId: epId, model: 'proj-model', permissionMode: 'ask' },
+    });
+    await projects.addFile(p.id, 'style.md', new TextEncoder().encode('STYLE-GUIDE'));
+    const other = await projects.create({ name: '別' });
+
+    const list = await akari(['projects'], undefined, { env });
+    assert.equal(list.code, 0, list.stderr);
+    assert.match(list.stdout, /原稿/);
+    assert.match(list.stdout, /1 \/ 1/);
+
+    // chat: プロジェクトの既定のモデル・指示・資料
+    const chat = await akari(['chat', '--project', '原稿', '-p', 'やあ'], undefined, { env });
+    assert.equal(chat.code, 0, chat.stderr);
+    assert.match(chat.stderr, /プロジェクト「原稿」の資料: 1件/);
+    assert.equal(bodies.at(-1)!.model, 'proj-model');
+    assert.match(
+      systemOf(bodies.length - 1),
+      /PROJECT-RULE[\s\S]*<<<資料: style\.md>>>\nSTYLE-GUIDE/,
+    );
+
+    // 資料を変えると、続き（--project 無し）でも次の送信から効く
+    await projects.update(p.id, { instructions: 'NEW-RULE' });
+    const cont = await akari(['chat', '-c', '-p', 'つづき'], undefined, { env });
+    assert.equal(cont.code, 0, cont.stderr);
+    assert.match(systemOf(bodies.length - 1), /NEW-RULE/);
+    assert.doesNotMatch(systemOf(bodies.length - 1), /PROJECT-RULE/);
+
+    // run: 作業フォルダはプロジェクトの作業フォルダ（カレントではない）
+    const run = await akari(
+      ['run', '--project', p.id.slice(0, 16), '--no-tools', '-p', 'やあ'],
+      undefined,
+      {
+        env,
+      },
+    );
+    assert.equal(run.code, 0, run.stderr);
+    assert.match(systemOf(bodies.length - 1), /NEW-RULE/);
+    assert.match(systemOf(bodies.length - 1), /STYLE-GUIDE/);
+    assert.ok(systemOf(bodies.length - 1).includes(`作業フォルダ: ${work}`));
+    const { ConversationStore } = await import('@akari/core');
+    const inProject = (await new ConversationStore(own).list({ projectId: p.id })).items;
+    assert.deepEqual(inProject.map((h) => h.kind).sort(), ['agent', 'chat']);
+
+    // 違うプロジェクトの会話としては続けない
+    const chatId = inProject.find((h) => h.kind === 'chat')!.id;
+    const mixed = await akari(
+      ['chat', '--project', '別', '--conversation', chatId, '-p', 'x'],
+      undefined,
+      {
+        env,
+      },
+    );
+    assert.equal(mixed.code, 2);
+    assert.match(mixed.stderr, /指定したプロジェクトに入っていません/);
+    const none = await akari(['chat', '--project', other.name, '-c', '-p', 'x'], undefined, {
+      env,
+    });
+    assert.equal(none.code, 2);
+    assert.match(none.stderr, /このプロジェクトで続ける/);
+    const missing = await akari(['chat', '--project', 'ない', '-p', 'x'], undefined, { env });
+    assert.equal(missing.code, 2);
+    assert.match(missing.stderr, /見つかりません/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

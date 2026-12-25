@@ -9,6 +9,7 @@ import {
   WEB_TOOL_NAMES,
   describeSandbox,
   createProvider,
+  renderProjectFiles,
   type ApprovalDecision,
   type RunEvent,
   type PermissionMode,
@@ -24,6 +25,7 @@ import {
 import { c, out, write, note, isInteractive, formatDuration } from '../term.js';
 import { ExitError, EXIT } from '../exit.js';
 import { chooseConversation } from '../conversation.js';
+import { loadProjectContext, pickProject, projectEndpoint, projectModel } from '../project.js';
 import {
   decideToolsMode,
   printNotices,
@@ -63,13 +65,19 @@ export type RunOptions = GlobalOptions & {
   continue?: boolean;
   conversation?: string;
   save?: boolean;
+  project?: string;
 };
 
 export async function runCommand(promptArgs: string[], opts: RunOptions): Promise<void> {
   const ctx = await createContext(opts);
+  // --project: 作業フォルダ・権限・接続先とモデルの既定をプロジェクトから（10-cli.md）
+  const project = await pickProject(ctx, opts.project);
 
-  const permissionMode = resolvePermission(opts, ctx.config.agent.permissionMode);
-  const workspaceDir = path.resolve(opts.cwd ?? process.cwd());
+  const permissionMode = resolvePermission(
+    opts,
+    project?.defaults.permissionMode ?? ctx.config.agent.permissionMode,
+  );
+  const workspaceDir = path.resolve(opts.cwd ?? project?.workspace ?? process.cwd());
 
   let workspace: Workspace;
   try {
@@ -89,10 +97,16 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
     });
   }
 
-  const endpoint = await pickEndpoint(ctx, opts.endpoint, opts.timeout);
+  const endpoint = await pickEndpoint(
+    ctx,
+    projectEndpoint(ctx, project, opts.endpoint),
+    opts.timeout,
+  );
   const provider = createProvider(endpoint, { logger: ctx.logger });
-  const model = await pickModel(endpoint, opts.model, async () =>
-    (await provider.listModels()).map((m) => m.id),
+  const model = await pickModel(
+    endpoint,
+    projectModel(project, endpoint.id, opts.model),
+    async () => (await provider.listModels()).map((m) => m.id),
   );
 
   const scope = toolScopeOf(opts);
@@ -120,7 +134,15 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
     kind: 'agent',
     workspace: workspace.root,
     settings: { endpointId: endpoint.id, model },
+    projectId: project?.id ?? null,
   });
+  // 会話のプロジェクトの指示と資料（続ける会話なら、--project が無くてもその会話のプロジェクト）
+  const projectContext = await loadProjectContext(
+    ctx,
+    conversation.source?.header ??
+      conversation.target?.header ?? { projectId: project?.id ?? null },
+    { announce: !ctx.json && !ctx.quiet },
+  );
 
   // MCP（この実行の間だけつなぐ）・索引（変わったファイルだけ更新）・Web（有効なときだけ）。
   // 下ごしらえは core にまとめ、ハーネスAPI・デスクトップと共有する（11-roadmap.md「P8 の設計」）
@@ -160,6 +182,12 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
           }
         : {}),
       permissionMode,
+      ...(projectContext
+        ? {
+            projectInstructions: projectContext.instructions,
+            projectFiles: renderProjectFiles(projectContext),
+          }
+        : {}),
       toolNames,
       extraTools: agentExtraTools(prepared, scope),
       maxSteps,

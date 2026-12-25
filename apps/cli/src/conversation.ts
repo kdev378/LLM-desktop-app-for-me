@@ -44,7 +44,13 @@ export type ConversationChoice = {
 export async function chooseConversation(
   ctx: CliContext,
   opts: ConversationOptions,
-  init: { kind: ConversationKind; workspace: string | null; settings: ConversationSettings },
+  init: {
+    kind: ConversationKind;
+    workspace: string | null;
+    settings: ConversationSettings;
+    /** --project で選んだプロジェクト。新しい会話はそこに入り、-c はそこの直近を続ける。 */
+    projectId?: string | null;
+  },
   /** 今の接続先が「画像を読める」か。デスクトップで付けた画像を、続きで送るかを決める。 */
   vision = false,
 ): Promise<ConversationChoice> {
@@ -62,13 +68,16 @@ export async function chooseConversation(
     const latest = await store.latest({
       kind: init.kind,
       ...(init.workspace !== null ? { workspace: init.workspace } : {}),
+      ...(init.projectId ? { projectId: init.projectId } : {}),
     });
     if (!latest) {
       throw new ExitError(
         EXIT.usage,
-        init.kind === 'agent'
-          ? `この作業フォルダ（${tildify(init.workspace ?? '')}）で続ける会話がありません。`
-          : '続ける chat の会話がありません。',
+        init.projectId
+          ? `このプロジェクトで続ける${init.kind === 'agent' ? '作業' : ' chat の会話'}がありません。`
+          : init.kind === 'agent'
+            ? `この作業フォルダ（${tildify(init.workspace ?? '')}）で続ける会話がありません。`
+            : '続ける chat の会話がありません。',
         { hint: 'akari conversations で一覧を確認できます。' },
       );
     }
@@ -91,6 +100,13 @@ export async function chooseConversation(
         EXIT.usage,
         `この会話の作業フォルダは ${tildify(source.header.workspace ?? '(なし)')} です。今の作業フォルダ（${tildify(init.workspace ?? '')}）では続けられません。`,
         { hint: `-C ${source.header.workspace ?? ''} を付けて実行してください。` },
+      );
+    }
+    if (init.projectId && source.header.projectId !== init.projectId) {
+      throw new ExitError(
+        EXIT.usage,
+        `会話 ${source.id} は、指定したプロジェクトに入っていません。`,
+        { hint: '--project を外すと、その会話のプロジェクトのまま続けます。' },
       );
     }
     if (source.readOnly && save) {

@@ -26,6 +26,7 @@ import {
   conversationsRmCommand,
 } from './commands/conversations.js';
 import { digestCommand, recallCommand } from './commands/context.js';
+import { projectsListCommand } from './commands/projects.js';
 import { isInteractive } from './term.js';
 
 /**
@@ -80,6 +81,10 @@ program
   .option('-c, --continue', 'この作業フォルダの直近の会話の続きから')
   .option('--conversation <ID>', '指定した会話の続きから（前方一致でよい）')
   .option('--no-save', 'この実行のやり取りを保存しない')
+  .option(
+    '--project <名前|ID>',
+    'プロジェクトの中で始める（作業フォルダ・権限・モデルの既定もそこから）',
+  )
   .action(async (args: string[] | undefined, o) =>
     run(() => runCommand(args ?? [], { ...globals(), ...o, noTools: o.tools === false })),
   );
@@ -186,7 +191,13 @@ program
   .option('-c, --continue', '直近の chat の続きから')
   .option('--conversation <ID>', '指定した会話の続きから（前方一致でよい）')
   .option('--no-save', 'この対話を保存しない')
+  .option('--project <名前|ID>', 'プロジェクトの中で始める（指示・資料・モデルの既定もそこから）')
   .action(async (o) => run(() => chatCommand({ ...globals(), ...o })));
+
+program
+  .command('projects')
+  .description('プロジェクトの一覧（作る・変えるのはデスクトップの画面で）')
+  .action(async () => run(() => projectsListCommand(globals())));
 
 program
   .command('doctor')

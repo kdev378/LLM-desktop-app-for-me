@@ -1,5 +1,6 @@
 import readline from 'node:readline';
 import {
+  chatSystemPrompt,
   createProvider,
   getProviderError,
   type ChatMessage,
@@ -16,6 +17,7 @@ import {
 import { c, out, write, note, isInteractive, formatDuration } from '../term.js';
 import { ExitError, EXIT } from '../exit.js';
 import { chooseConversation, safeSaver, type ConversationChoice } from '../conversation.js';
+import { loadProjectContext, pickProject, projectEndpoint, projectModel } from '../project.js';
 import { chatTurn, type ChatParams, type ChatRecord } from '@akari/core';
 
 export type ChatOptions = GlobalOptions & {
@@ -28,6 +30,7 @@ export type ChatOptions = GlobalOptions & {
   continue?: boolean;
   conversation?: string;
   save?: boolean;
+  project?: string;
 };
 
 /**
@@ -36,10 +39,17 @@ export type ChatOptions = GlobalOptions & {
  */
 export async function chatCommand(opts: ChatOptions): Promise<void> {
   const ctx = await createContext(opts);
-  const endpoint = await pickEndpoint(ctx, opts.endpoint, opts.timeout);
+  const project = await pickProject(ctx, opts.project);
+  const endpoint = await pickEndpoint(
+    ctx,
+    projectEndpoint(ctx, project, opts.endpoint),
+    opts.timeout,
+  );
   const provider = createProvider(endpoint, { logger: ctx.logger });
-  const model = await pickModel(endpoint, opts.model, async () =>
-    (await provider.listModels()).map((m) => m.id),
+  const model = await pickModel(
+    endpoint,
+    projectModel(project, endpoint.id, opts.model),
+    async () => (await provider.listModels()).map((m) => m.id),
   );
 
   const temperature =
@@ -64,6 +74,7 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
         model,
         ...(opts.system ? { systemPrompt: opts.system } : {}),
       },
+      projectId: project?.id ?? null,
     },
     endpoint.capabilities.vision === 'yes',
   );
@@ -72,10 +83,31 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
   if (opts.system && conversation.continued && conversation.target) {
     await conversation.target.updateSettings({ systemPrompt: opts.system });
   }
+  // 会話のプロジェクト。指示と資料は送るたびに今のものを読む（06-work-and-code.md「P8c」）
+  const projectIdOf = (choice: ConversationChoice) =>
+    choice.source?.header.projectId ?? choice.target?.header.projectId ?? project?.id ?? null;
+  let systemNow = chatSystemPrompt(
+    await loadProjectContext(
+      ctx,
+      { projectId: projectIdOf(conversation) },
+      { announce: !ctx.json && !ctx.quiet },
+    ),
+    system,
+  );
+  const refreshSystem = async () => {
+    const pid = projectIdOf(conversation);
+    if (!pid) return;
+    systemNow = chatSystemPrompt(
+      await loadProjectContext(ctx, { projectId: pid }, { announce: false }),
+      system,
+    );
+    if (messages[0]?.role === 'system') messages.shift();
+    if (systemNow) messages.unshift({ role: 'system', content: systemNow });
+  };
   const messages: ChatMessage[] = [];
   const resetMessages = () => {
     messages.length = 0;
-    if (system) messages.push({ role: 'system', content: system });
+    if (systemNow) messages.push({ role: 'system', content: systemNow });
   };
   resetMessages();
   messages.push(...conversation.history);
@@ -169,6 +201,7 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
           kind: 'chat',
           workspace: null,
           settings: { endpointId: endpoint.id, model, ...(system ? { systemPrompt: system } : {}) },
+          projectId: projectIdOf(conversation),
         },
       );
       recorder = recorderFor(conversation);
@@ -190,6 +223,7 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
       continue;
     }
 
+    await refreshSystem();
     messages.push({ role: 'user', content: input });
     generating = new AbortController();
     const result = await runTurn(

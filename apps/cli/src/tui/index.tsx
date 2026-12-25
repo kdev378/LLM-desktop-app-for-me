@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { render } from 'ink';
-import { Workspace, createProvider } from '@akari/core';
+import { Workspace, createProvider, describeProjectContext } from '@akari/core';
 import {
   createContext,
   pickEndpoint,
@@ -9,6 +9,7 @@ import {
   type GlobalOptions,
 } from '../context.js';
 import { chooseConversation } from '../conversation.js';
+import { loadProjectContext } from '../project.js';
 import {
   connectMcp,
   decideToolsMode,
@@ -130,8 +131,17 @@ export async function interactiveCommand(opts: InteractiveOptions): Promise<void
     endpoint.capabilities.vision === 'yes',
   );
 
+  // 続ける会話がプロジェクトに入っていれば、その指示と資料を使う（06-work-and-code.md「P8c」）
+  const projectContext = await loadProjectContext(
+    ctx,
+    conversation.source?.header ?? { projectId: null },
+    { announce: false },
+  );
+  if (projectContext) startupNotes.push(describeProjectContext(projectContext));
+
   const controller = new Controller({
     ctx,
+    ...(projectContext ? { projectContext } : {}),
     endpoint,
     provider,
     model,
