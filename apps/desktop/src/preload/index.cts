@@ -75,6 +75,18 @@ const CH: typeof ChannelList = {
   codeDiff: 'akari:code:diff',
   readCodeFile: 'akari:code:read',
   checkWorkFile: 'akari:code:check-file',
+  restoreProject: 'akari:trash:restore-project',
+  listProjects: 'akari:projects:list',
+  openProject: 'akari:projects:open',
+  createProject: 'akari:projects:create',
+  updateProject: 'akari:projects:update',
+  addProjectFile: 'akari:projects:file-add',
+  removeProjectFile: 'akari:projects:file-remove',
+  setProjectFileIncluded: 'akari:projects:file-include',
+  readProjectFile: 'akari:projects:file-read',
+  trashProject: 'akari:projects:trash',
+  projectContext: 'akari:projects:context',
+  moveConversation: 'akari:projects:move',
   workEvent: 'akari:work-event',
 };
 
@@ -136,6 +148,7 @@ const api: AkariApi = {
       ...(req.attachments
         ? { attachments: req.attachments.map((a) => ({ name: a.name, data: a.data })) }
         : {}),
+      ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
     }),
   stop: (runId) => ipcRenderer.invoke(CH.stop, runId),
   // 渡す項目を決めて写す（画面から余計なものを渡さない）
@@ -218,6 +231,7 @@ const api: AkariApi = {
       permission: req.permission,
       prompt: req.prompt,
       ...(req.attachments ? { attachments: req.attachments.map(copyWorkAttachment) } : {}),
+      ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
     }),
   continueWork: (req) =>
     ipcRenderer.invoke(CH.continueWork, {
@@ -257,6 +271,47 @@ const api: AkariApi = {
     ipcRenderer.invoke(CH.readCodeFile, { workspace: ref.workspace, path: ref.path }),
   checkWorkFile: (ref) =>
     ipcRenderer.invoke(CH.checkWorkFile, { workspace: ref.workspace, path: ref.path }),
+  listProjects: () => ipcRenderer.invoke(CH.listProjects),
+  openProject: (id) => ipcRenderer.invoke(CH.openProject, id),
+  createProject: (name) => ipcRenderer.invoke(CH.createProject, name),
+  updateProject: (req) =>
+    ipcRenderer.invoke(CH.updateProject, {
+      id: req.id,
+      input: {
+        name: req.input.name,
+        description: req.input.description,
+        instructions: req.input.instructions,
+        workspace: req.input.workspace,
+        defaults: {
+          endpointId: req.input.defaults.endpointId,
+          model: req.input.defaults.model,
+          permission: req.input.defaults.permission,
+        },
+      },
+    }),
+  addProjectFile: (req) =>
+    ipcRenderer.invoke(CH.addProjectFile, {
+      id: req.id,
+      file: { name: req.file.name, data: req.file.data },
+    }),
+  removeProjectFile: (ref) =>
+    ipcRenderer.invoke(CH.removeProjectFile, { id: ref.id, fileId: ref.fileId }),
+  setProjectFileIncluded: (req) =>
+    ipcRenderer.invoke(CH.setProjectFileIncluded, {
+      id: req.id,
+      fileId: req.fileId,
+      include: req.include,
+    }),
+  readProjectFile: (ref) =>
+    ipcRenderer.invoke(CH.readProjectFile, { id: ref.id, fileId: ref.fileId }),
+  trashProject: (id) => ipcRenderer.invoke(CH.trashProject, id),
+  restoreProject: (id) => ipcRenderer.invoke(CH.restoreProject, id),
+  projectContext: (id) => ipcRenderer.invoke(CH.projectContext, id),
+  moveConversation: (req) =>
+    ipcRenderer.invoke(CH.moveConversation, {
+      conversationId: req.conversationId,
+      projectId: req.projectId,
+    }),
   onWorkEvent: (listener) => {
     const wrapped = (_e: electron.IpcRendererEvent, push: WorkPush) => listener(push);
     ipcRenderer.on(CH.workEvent, wrapped);

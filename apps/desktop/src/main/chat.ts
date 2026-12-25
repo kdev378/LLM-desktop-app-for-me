@@ -1,5 +1,7 @@
 import {
   ConversationStore,
+  ProjectStore,
+  chatSystemPrompt,
   chatTurn,
   estimateTokens,
   windowTokensFor,
@@ -47,6 +49,7 @@ import type {
   SendResult,
   UiError,
 } from '../shared/api.js';
+import { contextView, endpointForSend, projectForSend } from './projects.js';
 
 /**
  * デスクトップの Chat の中身。会話の読み書きと生成はすべてここ（メインプロセス）で行い、
@@ -82,6 +85,10 @@ type Prepared = {
   provider: ReturnType<typeof createProvider>;
   model: string;
   generation: { temperature: number; maxTokens: number | null; reasoning: string };
+  /** 送るシステムプロンプト（プロジェクトの指示と資料 → 会話の指示）。 */
+  system: string | undefined;
+  /** 入っているプロジェクトが見つからないときの知らせ（無しで続ける）。 */
+  notice?: string;
 };
 
 type RunPlan = {
@@ -164,13 +171,23 @@ export class ChatService {
   async list(): Promise<ConversationSummary[]> {
     const { items, problems } = await this.store.list({ kind: 'chat' });
     for (const p of problems) this.logger.warn('desktop.list.problem', { message: p.message });
+    const names = await projectNames(this.root);
     return items.map((h) => ({
       id: h.id,
       title: h.title,
       updatedAt: h.updatedAt,
       messageCount: h.messageCount,
       running: this.runs.has(h.id),
+      project:
+        h.projectId && names.has(h.projectId)
+          ? { id: h.projectId, name: names.get(h.projectId)! }
+          : null,
     }));
+  }
+
+  /** 生成中か（プロジェクトへ移す・ゴミ箱へ移すのを断るため）。 */
+  isRunning(id: string): boolean {
+    return this.runs.has(id);
   }
 
   async open(id: string): Promise<ConversationView> {
@@ -180,7 +197,19 @@ export class ChatService {
         message: 'この会話はエージェント（akari run）の会話です。Chat 画面ではまだ開けません。',
       });
     }
-    return this.view(conv, await this.contextWindow(conv));
+    return this.fullView(conv);
+  }
+
+  /** 表示（プロジェクトの指示と資料を、量の見積もりと入力欄の上の表示に入れる）。 */
+  private async fullView(conv: Conversation): Promise<ConversationView> {
+    const { config } = await loadConfig(this.root);
+    const project = await projectForSend(this.root, config, conv.header);
+    return this.view(
+      conv,
+      await this.contextWindow(conv),
+      chatSystemPrompt(project.send?.context ?? null, conv.header.settings.systemPrompt),
+      project.send ? contextView(project.send.context) : null,
+    );
   }
 
   /** タイトルと本文を探す（04-chat.md「検索」）。デスクトップの会話だけ。 */
@@ -242,13 +271,13 @@ export class ChatService {
     const text = checkText(req.text);
     if (req.conversationId !== null) this.assertIdle(req.conversationId);
     // 新しい会話は、送る準備ができてから作る（失敗して空の会話が残らないように）
-    const p = await this.prepare(req.conversationId);
+    const p = await this.prepare(req.conversationId, req.projectId ?? null);
     const { conv } = p;
     const leaf = conv.header.activeLeafId;
     return this.startRun(p, {
       userText: text,
       initialText: '',
-      messages: [...this.history(conv, leaf), { role: 'user', content: text }],
+      messages: [...this.history(conv, leaf, p.system), { role: 'user', content: text }],
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id }),
       recordUser: true,
       viewLeaf: leaf,
@@ -280,7 +309,7 @@ export class ChatService {
       });
     }
     for (const a of attachments) checkAttachmentFor(a, vision, limits);
-    const p = await this.prepare(req.conversationId);
+    const p = await this.prepare(req.conversationId, req.projectId ?? null);
     const { conv } = p;
     const parts: ContentPart[] = text.trim() === '' ? [] : [{ type: 'text', text }];
     try {
@@ -302,7 +331,7 @@ export class ChatService {
     return this.startRun(p, {
       userText: '',
       initialText: '',
-      messages: this.history(conv, user.id),
+      messages: this.history(conv, user.id, p.system),
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: user.id }),
       recordUser: false,
       viewLeaf: user.id,
@@ -373,7 +402,7 @@ export class ChatService {
     return this.startRun(p, {
       userText: text,
       initialText: '',
-      messages: [...this.history(conv, parent), { role: 'user', content: text }],
+      messages: [...this.history(conv, parent, p.system), { role: 'user', content: text }],
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: parent }),
       recordUser: true,
       viewLeaf: parent,
@@ -395,7 +424,7 @@ export class ChatService {
     return this.startRun(p, {
       userText: '',
       initialText: '',
-      messages: this.history(conv, question.id),
+      messages: this.history(conv, question.id, p.system),
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: question.id }),
       recordUser: false,
       viewLeaf: question.id,
@@ -417,7 +446,7 @@ export class ChatService {
       userText: '',
       initialText: baseText,
       // 途中までの応答を末尾にそのまま渡し、続きを書かせる
-      messages: this.history(conv, target.id),
+      messages: this.history(conv, target.id, p.system),
       recorder: conv.continuationRecorder(target.id, {
         model: p.model,
         endpointId: p.endpoint.id,
@@ -440,7 +469,7 @@ export class ChatService {
     } catch (err) {
       throw new UserFacingError(toUiError(err));
     }
-    return this.view(conv, await this.contextWindow(conv));
+    return this.fullView(conv);
   }
 
   stop(runId: string): void {
@@ -489,38 +518,71 @@ export class ChatService {
     return m;
   }
 
-  /** 接続先とモデルを決め、会話を用意する。 */
-  private async prepare(conversationId: string | null): Promise<Prepared> {
+  /**
+   * 接続先とモデルを決め、会話を用意する。プロジェクトの会話なら、その既定の接続先とモデル、
+   * 指示と資料を使う（06-work-and-code.md「P8c で決めたこと」）。
+   */
+  private async prepare(
+    conversationId: string | null,
+    newProjectId: string | null = null,
+  ): Promise<Prepared> {
     // 設定は毎回読み直す（CLI で接続先を変えた直後でも、それが使われるように）
     const { config } = await loadConfig(this.root);
     if (config.endpoints.length === 0) throw new UserFacingError(noEndpointError());
+    const existing = conversationId === null ? null : await this.conversation(conversationId);
+    if (
+      existing === null &&
+      newProjectId !== null &&
+      !(await new ProjectStore(this.root).get(newProjectId).catch(() => null))
+    ) {
+      throw new UserFacingError({ message: 'プロジェクトが見つかりません。' });
+    }
+    const project = await projectForSend(this.root, config, {
+      projectId: existing ? existing.header.projectId : newProjectId,
+    });
     let endpoint: ResolvedEndpoint;
+    let projectModel: string | null;
     try {
-      endpoint = await resolveEndpoint(config, null, this.root);
+      ({ endpoint, model: projectModel } = await endpointForSend(
+        this.root,
+        config,
+        project.send?.project ?? null,
+      ));
     } catch (err) {
       throw new UserFacingError(toUiError(err));
     }
     const provider = createProvider(endpoint, { logger: this.logger });
-    const model = await this.pickModel(endpoint, () => provider.listModels());
+    const model = projectModel ?? (await this.pickModel(endpoint, () => provider.listModels()));
     const conv =
-      conversationId === null
-        ? await this.store.create({
-            kind: 'chat',
-            workspace: null,
-            settings: { endpointId: endpoint.id, model },
-          })
-        : await this.conversation(conversationId);
+      existing ??
+      (await this.store.create({
+        kind: 'chat',
+        workspace: null,
+        settings: { endpointId: endpoint.id, model },
+        projectId: newProjectId,
+      }));
     this.assertWritable(conv);
     if (this.runs.has(conv.id)) {
       throw new UserFacingError({ message: 'この会話は生成中です。' });
     }
-    return { conv, endpoint, provider, model, generation: config.generation };
+    return {
+      conv,
+      endpoint,
+      provider,
+      model,
+      generation: config.generation,
+      system: chatSystemPrompt(project.send?.context ?? null, conv.header.settings.systemPrompt),
+      ...(project.notice ? { notice: project.notice } : {}),
+    };
   }
 
   /** システムプロンプトと、leaf までの道筋を API の形で。 */
-  private history(conv: Conversation, leaf: string | null): ChatMessage[] {
+  private history(
+    conv: Conversation,
+    leaf: string | null,
+    system: string | undefined,
+  ): ChatMessage[] {
     const messages: ChatMessage[] = [];
-    const system = conv.header.settings.systemPrompt;
     if (system) messages.push({ role: 'system', content: system });
     if (leaf !== null)
       messages.push(...toApiMessages(conv.thread(leaf), { dropFailedTurns: true }));
@@ -548,6 +610,10 @@ export class ChatService {
     };
     this.runs.set(conv.id, run);
     this.emit({ type: 'started', run: { ...state } });
+    // 始まりの知らせは前の知らせを消すため、その後に出す
+    if (p.notice) {
+      this.emit({ type: 'notice', runId: state.runId, conversationId: conv.id, message: p.notice });
+    }
     run.done = this.execute(run, p, plan);
     return { conversationId: conv.id, runId: state.runId };
   }
@@ -747,6 +813,7 @@ export class ChatService {
     conv: Conversation,
     leaf: string | null,
     window: number | null,
+    system: string | undefined,
   ): ContextMeter | null {
     if (leaf === null) return null;
     const thread = conv.thread(leaf);
@@ -760,7 +827,7 @@ export class ChatService {
     }
     if (k < 0) {
       return {
-        tokens: estimateTokens(this.history(conv, leaf)),
+        tokens: estimateTokens(this.history(conv, leaf, system)),
         estimated: true,
         contextTokens: window,
       };
@@ -774,7 +841,12 @@ export class ChatService {
     };
   }
 
-  private view(conv: Conversation, window: number | null): ConversationView {
+  private view(
+    conv: Conversation,
+    window: number | null,
+    system: string | undefined = conv.header.settings.systemPrompt,
+    project: ConversationView['project'] = null,
+  ): ConversationView {
     const run = this.runs.get(conv.id);
     // 生成中は、生成を始めた位置までを保存済みとして出し、その先（今回の発言と応答）は
     // RunState から出す。同じ文を二重に出さないため
@@ -811,7 +883,8 @@ export class ChatService {
       messages,
       problems: conv.problems.map((p) => p.message),
       run: run ? { ...run.state } : null,
-      meter: this.meter(conv, leaf, window),
+      meter: this.meter(conv, leaf, window, system),
+      project,
     };
   }
 
@@ -983,4 +1056,14 @@ export function toUiError(err: unknown): UiError {
     };
   }
   return { message: `想定外の失敗です: ${err instanceof Error ? err.message : String(err)}` };
+}
+
+/** プロジェクトの ID から名前へ（会話の一覧に名前を添えるため）。読めなければ空。 */
+export async function projectNames(root: string): Promise<Map<string, string>> {
+  try {
+    const { items } = await new ProjectStore(root).list();
+    return new Map(items.map((p) => [p.id, p.name]));
+  } catch {
+    return new Map();
+  }
 }

@@ -5,6 +5,9 @@ import type {
   ChatEvent,
   ConversationSummary,
   ConversationView,
+  ProjectContextView,
+  ProjectSummary,
+  ProjectView,
   RunState,
   UiError,
   WorkSummary,
@@ -13,7 +16,8 @@ import { akari } from './api';
 import { Banner, ChatView } from './ChatView';
 import { SEARCH_INPUT_ID, Sidebar, type Lamp, type SearchState } from './Sidebar';
 import { Settings, type SettingsSection } from './Settings';
-import { WorkScreen } from './WorkView';
+import { WorkScreen, type WorkProjectStart } from './WorkView';
+import { ProjectScreen } from './ProjectView';
 import { SidebarIcon } from './icons';
 import { isMac } from './format';
 
@@ -37,12 +41,19 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [configNoticeOpen, setConfigNoticeOpen] = useState(true);
   // 主領域に出すもの。設定は会話の画面と入れ替わる（docs/spec/11-roadmap.md「P7c の設計」）
-  const [screen, setScreen] = useState<'chat' | 'settings' | 'work'>('chat');
+  const [screen, setScreen] = useState<'chat' | 'settings' | 'work' | 'project'>('chat');
   // 作業（11-roadmap.md「P8 の設計」）。null なら「新しい作業」
   const [works, setWorks] = useState<WorkSummary[]>([]);
   const [workId, setWorkId] = useState<string | null>(null);
-  // 設定を閉じたら、開く前の画面（チャットか作業）へ戻る
-  const lastMain = useRef<'chat' | 'work'>('chat');
+  // プロジェクト（06-work-and-code.md「P8c」）。新しい会話・作業をプロジェクトの中で始めるときの写しも持つ
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [newChatProject, setNewChatProject] = useState<ProjectContextView | null>(null);
+  const newChatProjectRef = useRef<ProjectContextView | null>(null);
+  newChatProjectRef.current = newChatProject;
+  const [newWorkProject, setNewWorkProject] = useState<WorkProjectStart | null>(null);
+  // 設定を閉じたら、開く前の画面（チャット・作業・プロジェクト）へ戻る
+  const lastMain = useRef<'chat' | 'work' | 'project'>('chat');
   if (screen !== 'settings') lastMain.current = screen;
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('endpoints');
   const [search, setSearch] = useState<SearchState>({
@@ -80,6 +91,11 @@ export function App() {
   const refreshWorks = useCallback(async () => {
     const r = await akari.listWork();
     if (r.ok) setWorks(r.value);
+  }, []);
+
+  const refreshProjects = useCallback(async () => {
+    const r = await akari.listProjects();
+    if (r.ok) setProjects(r.value);
   }, []);
 
   // 作業の始まり・終わり・承認待ちで、一覧の「実行中」「承認待ち」を読み直す
@@ -215,16 +231,18 @@ export function App() {
     void refreshInfo();
     void refreshList();
     void refreshWorks();
+    void refreshProjects();
     // 窓に戻ってきたときに読み直す（CLI で作った会話や、変えた接続先を出すため）。
     // 待機中に定期的に読むことはしない
     const onFocus = () => {
       void refreshInfo();
       void refreshList();
       void refreshWorks();
+      void refreshProjects();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refreshInfo, refreshList, refreshWorks]);
+  }, [refreshInfo, refreshList, refreshWorks, refreshProjects]);
 
   // ---- 見た目の設定（テーマ・密度・文字の大きさ） ----
   useEffect(() => {
@@ -242,8 +260,10 @@ export function App() {
   }, [info]);
 
   const select = useCallback(
-    (id: string | null) => {
+    (id: string | null, project: ProjectContextView | null = null) => {
       setScreen('chat');
+      setNewChatProject(id === null ? project : null);
+      newChatProjectRef.current = id === null ? project : null;
       setSelectedId(id);
       selectedRef.current = id;
       setSendError(null);
@@ -258,10 +278,12 @@ export function App() {
     async (text: string, attachments: AttachmentInput[] = []): Promise<boolean> => {
       setSending(true);
       setSendError(null);
+      const newProject = selectedRef.current === null ? newChatProjectRef.current : null;
       const r = await akari.send({
         conversationId: selectedRef.current,
         text,
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(newProject ? { projectId: newProject.projectId } : {}),
       });
       setSending(false);
       if (!r.ok) {
@@ -271,12 +293,55 @@ export function App() {
       if (selectedRef.current === null) {
         setSelectedId(r.value.conversationId);
         selectedRef.current = r.value.conversationId;
+        setNewChatProject(null);
         void loadView(r.value.conversationId);
+        if (newProject) void refreshProjects();
       }
       return true;
     },
-    [loadView],
+    [loadView, refreshProjects],
   );
+
+  // 会話（チャット・作業）をプロジェクトへ移す・外す
+  const move = useCallback(
+    async (conversationId: string, target: string | null): Promise<UiError | null> => {
+      const r = await akari.moveConversation({ conversationId, projectId: target });
+      if (!r.ok) return r.error;
+      void refreshList();
+      void refreshWorks();
+      void refreshProjects();
+      if (selectedRef.current === conversationId) void loadView(conversationId);
+      return null;
+    },
+    [loadView, refreshList, refreshProjects, refreshWorks],
+  );
+
+  const createProject = useCallback(
+    async (name: string): Promise<UiError | null> => {
+      const r = await akari.createProject(name);
+      if (!r.ok) return r.error;
+      void refreshProjects();
+      setProjectId(r.value.id);
+      setScreen('project');
+      return null;
+    },
+    [refreshProjects],
+  );
+
+  const openWork = useCallback((id: string | null, project: ProjectView | null = null) => {
+    setWorkId(id);
+    setNewWorkProject(
+      id === null && project
+        ? {
+            id: project.id,
+            workspace: project.workspace,
+            permission: project.defaults.permission,
+            context: project.context,
+          }
+        : null,
+    );
+    setScreen('work');
+  }, []);
 
   // ---- メッセージへの操作（編集・再生成・「続ける」・枝の切り替え） ----
   const startFrom = useCallback(
@@ -396,14 +461,16 @@ export function App() {
           works={works}
           workOpen={screen === 'work'}
           selectedWorkId={workId}
-          onNewWork={() => {
-            setWorkId(null);
-            setScreen('work');
+          onNewWork={() => openWork(null)}
+          onSelectWork={(id) => openWork(id)}
+          projects={projects}
+          selectedProjectId={screen === 'project' ? projectId : null}
+          onNewProject={createProject}
+          onSelectProject={(id) => {
+            setProjectId(id);
+            setScreen('project');
           }}
-          onSelectWork={(id) => {
-            setWorkId(id);
-            setScreen('work');
-          }}
+          onMove={move}
         />
       ) : null}
       <div className="main">
@@ -446,20 +513,48 @@ export function App() {
             version={info?.version ?? null}
             onSection={setSettingsSection}
             onClose={() => setScreen(lastMain.current)}
-            onConversationsChanged={() => void refreshList()}
+            onConversationsChanged={() => {
+              void refreshList();
+              void refreshWorks();
+              void refreshProjects();
+            }}
             onChanged={(v) => {
               // 見た目はその場で反映し、接続先の表示は読み直す
               setInfo((i) => (i ? { ...i, ui: v.ui } : i));
               void refreshInfo();
             }}
           />
+        ) : screen === 'project' && projectId !== null ? (
+          <ProjectScreen
+            key={projectId}
+            projectId={projectId}
+            onChanged={() => {
+              void refreshProjects();
+              void refreshList();
+              void refreshWorks();
+            }}
+            onOpenChat={(id) => select(id)}
+            onOpenWork={(id) => openWork(id)}
+            onNewChat={(p) => select(null, p.context)}
+            onNewWork={(p) => openWork(null, p)}
+            onTrashed={() => {
+              setProjectId(null);
+              select(null);
+              void refreshProjects();
+              void refreshList();
+              void refreshWorks();
+            }}
+          />
         ) : screen === 'work' ? (
           <WorkScreen
             workId={workId}
+            newProject={newWorkProject}
             endpointProblem={info?.endpointProblem ?? null}
             onStarted={(id) => {
               setWorkId(id);
+              setNewWorkProject(null);
               void refreshWorks();
+              void refreshProjects();
             }}
             onOpenEndpointSettings={() => {
               setSettingsSection('endpoints');
@@ -483,6 +578,7 @@ export function App() {
               setScreen('settings');
             }}
             actions={{ ...actions, busy: currentRun !== null || sending }}
+            newProject={newChatProject}
           />
         )}
       </div>

@@ -3,6 +3,7 @@ import type {
   ApplyResult,
   FileDiffView,
   FolderInfo,
+  ProjectContextView,
   UiError,
   UndoView,
   WorkDecision,
@@ -29,6 +30,15 @@ import {
   type ToolItem,
 } from './work-timeline';
 import { WorkComposer, useWorkAttachments } from './WorkComposer';
+import { ProjectContextLine } from './ProjectView';
+
+/** プロジェクトの中で新しい作業を始めるときの初期値（06-work-and-code.md「P8c」）。 */
+export type WorkProjectStart = {
+  id: string;
+  workspace: string | null;
+  permission: WorkPermission | null;
+  context: ProjectContextView;
+};
 
 /**
  * 作業の画面（docs/spec/11-roadmap.md「P8 の設計」P8a）。
@@ -39,10 +49,13 @@ export function WorkScreen(props: {
   endpointProblem: UiError | null;
   onStarted: (workId: string) => void;
   onOpenEndpointSettings: () => void;
+  newProject: WorkProjectStart | null;
 }) {
   if (props.workId === null) {
     return (
       <NewWork
+        key={props.newProject?.id ?? 'none'}
+        project={props.newProject}
         endpointProblem={props.endpointProblem}
         onStarted={props.onStarted}
         onOpenEndpointSettings={props.onOpenEndpointSettings}
@@ -58,6 +71,7 @@ const mod = isMac ? '⌘' : 'Ctrl+';
 // ---------------- 新しい作業 ----------------
 
 function NewWork(props: {
+  project: WorkProjectStart | null;
   endpointProblem: UiError | null;
   onStarted: (workId: string) => void;
   onOpenEndpointSettings: () => void;
@@ -67,7 +81,7 @@ function NewWork(props: {
   const [folderError, setFolderError] = useState<UiError | null>(null);
   const [checking, setChecking] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
-  const [permission, setPermission] = useState<WorkPermission>('ask');
+  const [permission, setPermission] = useState<WorkPermission>(props.project?.permission ?? 'ask');
   const [prompt, setPrompt] = useState('');
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<UiError | null>(null);
@@ -101,6 +115,12 @@ function NewWork(props: {
     } else setFolderError(r.error);
   }, []);
 
+  // プロジェクトの作業フォルダを最初の値にする（変えられる）
+  const projectFolder = props.project?.workspace ?? null;
+  useEffect(() => {
+    if (projectFolder) void check(projectFolder);
+  }, [check, projectFolder]);
+
   const pick = async () => {
     const r = await akari.pickFolder();
     if (!r.ok) {
@@ -127,6 +147,7 @@ function NewWork(props: {
       permission,
       prompt,
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(props.project ? { projectId: props.project.id } : {}),
     });
     setStarting(false);
     if (r.ok) props.onStarted(r.value.workId);
@@ -145,6 +166,11 @@ function NewWork(props: {
       <main className="chat work" aria-label="新しい作業">
         <header className="chat-header work-header">
           <h1 className="chat-title">新しい作業</h1>
+          {props.project ? (
+            <span className="chat-project">
+              プロジェクト「{props.project.context.projectName}」
+            </span>
+          ) : null}
           {workspace ? <FilesToggle shown={showFiles} onChange={setShowFiles} /> : null}
         </header>
         <div className="chat-scroll">
@@ -228,6 +254,7 @@ function NewWork(props: {
               />
             </div>
 
+            {props.project ? <ProjectContextLine context={props.project.context} /> : null}
             <div aria-live="polite">
               {checking ? <p className="settings-hint">フォルダを確かめています…</p> : null}
               {info ? <StartSummary info={info} permission={permission} /> : null}
@@ -675,6 +702,7 @@ function WorkRun({ workId }: { workId: string }) {
             </div>
             {view ? (
               <div className="work-continue">
+                {view.project ? <ProjectContextLine context={view.project} /> : null}
                 <label htmlFor="work-continue" className="visually-hidden">
                   続けて指示する
                 </label>

@@ -42,6 +42,8 @@ export type ConversationSummary = {
   updatedAt: string;
   messageCount: number;
   running: boolean;
+  /** 入っているプロジェクト（06-work-and-code.md「P8c」）。見つからないプロジェクトなら null。 */
+  project: ProjectRef | null;
 };
 
 export type DisplayError = {
@@ -132,6 +134,8 @@ export type ConversationView = {
   run: RunState | null;
   /** 次に送るときに読ませる量。会話が空なら null。 */
   meter: ContextMeter | null;
+  /** プロジェクトの会話なら、次に送るときに入れる指示と資料。 */
+  project: ProjectContextView | null;
 };
 
 /**
@@ -154,12 +158,17 @@ export type SearchResult = {
   running: boolean;
 };
 
-/** ゴミ箱の中の会話。kind が agent なら akari run の会話。見出しが読めなければ null。 */
+/**
+ * ゴミ箱の中身。kind が agent なら akari run の会話、project ならプロジェクト（messageCount は一緒に移した会話の数）。
+ * 見出しが読めなければ null。
+ */
 export type TrashItem = {
   id: string;
   title: string;
-  kind: 'chat' | 'agent' | null;
+  kind: 'chat' | 'agent' | 'project' | null;
   messageCount: number;
+  /** プロジェクトと一緒にゴミ箱へ移した会話（プロジェクトを戻すと一緒に戻る）。 */
+  withProject: boolean;
   deletedAt: string | null;
   purgeAt: string | null;
 };
@@ -170,6 +179,8 @@ export type SendRequest = {
   text: string;
   /** 添付。1つの発言に10個、1つ 10MB まで。 */
   attachments?: AttachmentInput[];
+  /** 新しい会話を作るときだけ。そのプロジェクトの会話として作る。 */
+  projectId?: string | null;
 };
 
 export type SendResult = { conversationId: string; runId: string };
@@ -384,6 +395,7 @@ export type WorkSummary = {
   updatedAt: string;
   /** 実行中なら running、承認を待っていれば waiting。 */
   state: 'running' | 'waiting' | null;
+  project: ProjectRef | null;
 };
 
 /** 作業フォルダの確認の結果。始める前に「どこで、閉じ込めはあるか」を見せるため。 */
@@ -465,6 +477,8 @@ export type WorkView = {
   fromStore: boolean;
   /** この表示に含まれる最後の出来事の番号。これ以下の番号で届いた出来事は、もう入っている。 */
   seq: number;
+  /** プロジェクトの作業なら、次の実行で入れる指示と資料。 */
+  project: ProjectContextView | null;
 };
 
 /** seq はアプリ全体で増え続ける番号（読み込みと届いた出来事の重なりを除くため）。 */
@@ -485,6 +499,8 @@ export type StartWorkRequest = {
   permission: WorkPermission;
   prompt: string;
   attachments?: WorkAttachmentInput[];
+  /** そのプロジェクトの作業として始める。 */
+  projectId?: string | null;
 };
 export type ContinueWorkRequest = {
   workId: string;
@@ -545,6 +561,69 @@ export type ApplyPreviewView = {
 export type ApplyConfirm = ApplyRequest & { expected: string | null };
 export type ApplyResult = { path: string; changedFiles: string[] };
 
+// ---- プロジェクト（06-work-and-code.md「P8c」、07-data.md「プロジェクト」） ----
+
+export type ProjectRef = { id: string; name: string };
+export type ProjectSummary = ProjectRef & { conversationCount: number };
+
+/** 次に送るときに入れる指示と資料（送られるものを見せるため）。 */
+export type ProjectContextView = {
+  projectId: string;
+  projectName: string;
+  hasInstructions: boolean;
+  files: Array<{ name: string; bytes: number; truncated: boolean }>;
+  totalBytes: number;
+  /** 入れなかった資料と理由（合計の上限を超えた等）。 */
+  excluded: Array<{ name: string; reason: string }>;
+};
+
+export type ProjectFileView = {
+  id: string;
+  name: string;
+  bytes: number;
+  includeByDefault: boolean;
+  /** この版で送れる種類か（知らない種類は残すが送らない）。 */
+  supported: boolean;
+};
+
+export type ProjectConversationView = {
+  id: string;
+  title: string;
+  kind: 'chat' | 'agent';
+  updatedAt: string;
+  running: boolean;
+};
+
+export type ProjectDefaultsView = {
+  endpointId: string | null;
+  model: string | null;
+  permission: WorkPermission | null;
+};
+
+export type ProjectView = {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  workspace: string | null;
+  defaults: ProjectDefaultsView;
+  files: ProjectFileView[];
+  conversations: ProjectConversationView[];
+  context: ProjectContextView;
+  /** 新しい版で保存されたもの。変えられない。 */
+  readOnly: boolean;
+};
+
+export type ProjectInput = {
+  name: string;
+  description: string;
+  instructions: string;
+  workspace: string | null;
+  defaults: ProjectDefaultsView;
+};
+
+export type ProjectFileRef = { id: string; fileId: string };
+
 export type AkariApi = {
   info(): Promise<Result<AppInfo>>;
   listConversations(): Promise<Result<ConversationSummary[]>>;
@@ -566,6 +645,8 @@ export type AkariApi = {
   listTrash(): Promise<Result<TrashItem[]>>;
   /** ゴミ箱から元に戻す。戻した後のゴミ箱の中身を返す。 */
   restoreConversation(id: string): Promise<Result<TrashItem[]>>;
+  /** プロジェクトを、一緒に移した会話ごと戻す。 */
+  restoreProject(id: string): Promise<Result<TrashItem[]>>;
   /** ゴミ箱を空にする。confirm に「削除」と打ったものを渡す（取り違えの防止）。 */
   emptyTrash(confirm: string): Promise<Result<{ removed: number }>>;
   checkAttachment(input: AttachmentInput): Promise<Result<AttachmentInfo>>;
@@ -623,6 +704,27 @@ export type AkariApi = {
   codeDiff(workspace: string): Promise<Result<CodeDiffView | null>>;
   readCodeFile(ref: FileRef): Promise<Result<CodeFileView>>;
   checkWorkFile(ref: FileRef): Promise<Result<WorkAttachmentView>>;
+  listProjects(): Promise<Result<ProjectSummary[]>>;
+  openProject(id: string): Promise<Result<ProjectView>>;
+  createProject(name: string): Promise<Result<ProjectView>>;
+  updateProject(req: { id: string; input: ProjectInput }): Promise<Result<ProjectView>>;
+  /** 資料を足す（テキストだけ）。 */
+  addProjectFile(req: { id: string; file: AttachmentInput }): Promise<Result<ProjectView>>;
+  /** 資料を外す（コピーを消す。元のファイルには触らない）。 */
+  removeProjectFile(ref: ProjectFileRef): Promise<Result<ProjectView>>;
+  setProjectFileIncluded(req: ProjectFileRef & { include: boolean }): Promise<Result<ProjectView>>;
+  readProjectFile(
+    ref: ProjectFileRef,
+  ): Promise<Result<{ name: string; text: string; truncated: boolean }>>;
+  /** ゴミ箱へ移す。中の会話も一緒に移る。 */
+  trashProject(id: string): Promise<Result<null>>;
+  /** 次に送るときに入れる指示と資料（新しい会話を始める前の表示用）。 */
+  projectContext(id: string): Promise<Result<ProjectContextView>>;
+  /** 会話をプロジェクトへ移す。null ならプロジェクトから外す。 */
+  moveConversation(req: {
+    conversationId: string;
+    projectId: string | null;
+  }): Promise<Result<null>>;
   onWorkEvent(listener: (push: WorkPush) => void): () => void;
   /** 生成の出来事を受け取る。戻り値を呼ぶと購読をやめる。 */
   onChatEvent(listener: (event: ChatEvent) => void): () => void;
@@ -690,5 +792,17 @@ export const CHANNELS = {
   codeDiff: 'akari:code:diff',
   readCodeFile: 'akari:code:read',
   checkWorkFile: 'akari:code:check-file',
+  restoreProject: 'akari:trash:restore-project',
+  listProjects: 'akari:projects:list',
+  openProject: 'akari:projects:open',
+  createProject: 'akari:projects:create',
+  updateProject: 'akari:projects:update',
+  addProjectFile: 'akari:projects:file-add',
+  removeProjectFile: 'akari:projects:file-remove',
+  setProjectFileIncluded: 'akari:projects:file-include',
+  readProjectFile: 'akari:projects:file-read',
+  trashProject: 'akari:projects:trash',
+  projectContext: 'akari:projects:context',
+  moveConversation: 'akari:projects:move',
   workEvent: 'akari:work-event',
 } as const;

@@ -398,6 +398,36 @@ select {
   font-weight: 600;
 }
 
+/* 行に添えるプロジェクト名（P8c） */
+.convitem-project {
+  display: inline-block;
+  max-width: 9em;
+  margin-right: var(--space-1);
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.sidebar-newproject {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0 var(--space-2) var(--space-2);
+}
+
+.sidebar-newproject input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-newproject .sidebar-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .sidebar-bottom {
   border-top: 1px solid var(--border);
   margin-top: auto;
@@ -499,6 +529,9 @@ select {
 }
 
 .chat-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   padding: 10px var(--space-4) 10px 56px;
   border-bottom: 1px solid var(--border);
 }
@@ -2353,4 +2386,133 @@ select {
 
 .work-attach-summary {
   margin: var(--space-1) 0 0;
+}
+
+/* ---- プロジェクト（P8c） ---- */
+
+.project-starts {
+  margin-left: auto;
+}
+
+.project-form {
+  padding-bottom: var(--space-6);
+}
+
+.project-section {
+  margin-top: var(--space-5);
+}
+
+.project-defaults {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.project-defaults .field {
+  flex: 1;
+  min-width: 10em;
+  margin-bottom: var(--space-1);
+}
+
+.project-files.drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-small);
+}
+
+.project-filelist {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.project-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.project-file-include {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.project-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-file-meta {
+  color: var(--text-sub);
+  font-size: 0.857rem;
+}
+
+.project-file-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.project-list-heading {
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-sub);
+  font-size: 0.857rem;
+  font-weight: 600;
+}
+
+.project-convlist .convitem {
+  width: 100%;
+}
+
+/* 次に送るときに入れる指示と資料 */
+.project-context {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-small) var(--radius-small) 0;
+  background: var(--hover);
+  font-size: 0.857rem;
+}
+
+.project-context p {
+  margin: 0;
+}
+
+.project-context-excluded {
+  color: var(--warn);
+}
+
+.dialog.dialog-wide {
+  max-width: min(760px, calc(100vw - 32px));
+  width: 100%;
+}
+
+.project-read {
+  max-height: 60vh;
+  overflow: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-small);
+  background: var(--code-bg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-project {
+  flex: none;
+  margin-right: auto;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--text-sub);
+  font-size: 0.786rem;
+}
+
+.chat-header .chat-title {
+  min-width: 0;
 }

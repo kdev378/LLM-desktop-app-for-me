@@ -3,11 +3,13 @@ import type {
   AttachmentInput,
   ContextMeter,
   ConversationView,
+  ProjectContextView,
   RunState,
   UiError,
 } from '../shared/api';
 import { Composer } from './Composer';
 import { LiveMessage, MessageItem, UserBubble, type MessageActions } from './Message';
+import { ProjectContextLine } from './ProjectView';
 
 type Props = {
   conversationId: string | null;
@@ -22,6 +24,8 @@ type Props = {
   onStop: () => void;
   onOpenEndpointSettings: () => void;
   actions: MessageActions;
+  /** 新しい会話をプロジェクトの中で始めるとき、そのプロジェクトの指示と資料。 */
+  newProject: ProjectContextView | null;
 };
 
 /** 会話の本文と入力欄。 */
@@ -41,12 +45,16 @@ export function ChatView(props: Props) {
   });
 
   const title = conversationId === null ? '新しい会話' : view?.title || '（無題）';
+  const project = conversationId === null ? props.newProject : (view?.project ?? null);
   const messages = view?.messages ?? [];
 
   return (
     <main className="chat" aria-label={title}>
       <header className="chat-header">
         <h1 className="chat-title">{title}</h1>
+        {project ? (
+          <span className="chat-project">プロジェクト「{project.projectName}」</span>
+        ) : null}
       </header>
       <div
         className="chat-scroll"
@@ -91,6 +99,7 @@ export function ChatView(props: Props) {
               <Banner kind="error" error={props.endpointProblem} />
             ) : null}
           </div>
+          {project ? <ProjectContextLine context={project} /> : null}
           {view?.meter && !run ? <Meter meter={view.meter} /> : null}
           <Composer
             key={conversationId ?? 'new'}

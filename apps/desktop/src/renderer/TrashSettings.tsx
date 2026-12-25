@@ -28,13 +28,20 @@ export function TrashSettings({ onRestored }: { onRestored: () => void }) {
   const restore = async (item: TrashItem) => {
     setError(null);
     setDone(null);
-    const r = await akari.restoreConversation(item.id);
+    const r =
+      item.kind === 'project'
+        ? await akari.restoreProject(item.id)
+        : await akari.restoreConversation(item.id);
     if (!r.ok) {
       setError(r.error);
       return;
     }
     setItems(r.value);
-    setDone(`「${item.title || '無題'}」を元に戻しました。`);
+    setDone(
+      item.kind === 'project'
+        ? `プロジェクト「${item.title}」を、中の会話と一緒に元に戻しました。`
+        : `「${item.title || '無題'}」を元に戻しました。`,
+    );
     onRestored();
   };
 
@@ -57,7 +64,7 @@ export function TrashSettings({ onRestored }: { onRestored: () => void }) {
         ゴミ箱
       </h2>
       <p className="settings-lead">
-        消した会話は、30日たつと自動で消えます。それまでは元に戻せます。
+        消した会話とプロジェクトは、30日たつと自動で消えます。それまでは元に戻せます。
       </p>
       <div aria-live="polite">
         {error ? <Banner kind="error" error={error} /> : null}
@@ -75,11 +82,18 @@ export function TrashSettings({ onRestored }: { onRestored: () => void }) {
                 <div className="epcard-head">
                   <span className="epcard-name">{t.title || '（無題）'}</span>
                   {t.kind === 'agent' ? (
-                    <span className="badge-muted">akari run の会話</span>
+                    <span className="badge-muted">作業の会話</span>
+                  ) : t.kind === 'project' ? (
+                    <span className="badge-muted">プロジェクト</span>
+                  ) : null}
+                  {t.withProject ? (
+                    <span className="badge-muted">プロジェクトと一緒に移したもの</span>
                   ) : null}
                 </div>
                 <p className="settings-hint">
-                  {t.messageCount} 件のメッセージ
+                  {t.kind === 'project'
+                    ? `中の会話 ${t.messageCount} 件`
+                    : `${t.messageCount} 件のメッセージ`}
                   {t.deletedAt ? `・${formatUpdated(t.deletedAt)} に削除` : ''}
                   {t.purgeAt
                     ? `・${formatUpdated(t.purgeAt)} に自動で消えます`

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type {
   AppInfo,
   ConversationSummary,
+  ProjectRef,
+  ProjectSummary,
   SearchResult,
   UiError,
   WorkSummary,
@@ -46,7 +48,17 @@ type Props = {
   selectedWorkId: string | null;
   onNewWork: () => void;
   onSelectWork: (id: string) => void;
+  /** プロジェクト（06-work-and-code.md「P8c」）。 */
+  projects: ProjectSummary[];
+  selectedProjectId: string | null;
+  onNewProject: (name: string) => Promise<UiError | null>;
+  onSelectProject: (id: string) => void;
+  /** 会話（チャット・作業）をプロジェクトへ移す。null なら外す。 */
+  onMove: (conversationId: string, projectId: string | null) => Promise<UiError | null>;
 };
+
+/** 「プロジェクトへ移す…」で選んでいる会話。 */
+type Moving = { id: string; title: string; project: ProjectRef | null; running: boolean };
 
 export const SEARCH_INPUT_ID = 'conversation-search';
 
@@ -57,6 +69,7 @@ export function Sidebar(props: Props) {
   const mod = isMac ? '⌘' : 'Ctrl+';
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<ConversationSummary | null>(null);
+  const [moving, setMoving] = useState<Moving | null>(null);
   const searching = search.query.trim() !== '';
 
   // 一覧の行（検索の結果も同じ形で出す）
@@ -69,6 +82,7 @@ export function Sidebar(props: Props) {
           // 件数は一覧から（検索の結果には無い）
           messageCount: conversations.find((x) => x.id === r.id)?.messageCount ?? 0,
           running: r.running,
+          project: conversations.find((x) => x.id === r.id)?.project ?? null,
         },
         snippet: r.snippet,
       }))
@@ -137,6 +151,7 @@ export function Sidebar(props: Props) {
                   {snippet ? <span className="convitem-snippet">{snippet}</span> : null}
                   <span className="convitem-meta">
                     {c.running ? <span className="convitem-running">生成中</span> : null}
+                    {c.project ? <ProjectTag name={c.project.name} /> : null}
                     {formatUpdated(c.updatedAt)}
                   </span>
                 </button>
@@ -154,10 +169,20 @@ export function Sidebar(props: Props) {
                 {menuFor === c.id ? (
                   <RowMenu
                     conversation={c}
+                    busyLabel="生成中"
                     onClose={() => setMenuFor(null)}
                     onTrash={() => {
                       setMenuFor(null);
                       setConfirming(c);
+                    }}
+                    onMove={() => {
+                      setMenuFor(null);
+                      setMoving({
+                        id: c.id,
+                        title: c.title,
+                        project: c.project,
+                        running: c.running,
+                      });
                     }}
                   />
                 ) : null}
@@ -172,6 +197,22 @@ export function Sidebar(props: Props) {
             newOpen={workOpen && !settingsOpen && props.selectedWorkId === null}
             onNew={props.onNewWork}
             onSelect={props.onSelectWork}
+            onMove={(w) =>
+              setMoving({
+                id: w.id,
+                title: w.title,
+                project: w.project,
+                running: w.state !== null,
+              })
+            }
+          />
+        ) : null}
+        {!searching ? (
+          <ProjectList
+            projects={props.projects}
+            selectedId={settingsOpen ? null : props.selectedProjectId}
+            onNew={props.onNewProject}
+            onSelect={props.onSelectProject}
           />
         ) : null}
       </div>
@@ -195,15 +236,27 @@ export function Sidebar(props: Props) {
           onDone={() => setConfirming(null)}
         />
       ) : null}
+      {moving ? (
+        <MoveDialog
+          target={moving}
+          projects={props.projects}
+          onCancel={() => setMoving(null)}
+          onConfirm={props.onMove}
+          onDone={() => setMoving(null)}
+        />
+      ) : null}
     </nav>
   );
 }
 
 /** 行の「…」から開く操作。外を押すか Esc で閉じる。 */
 function RowMenu(props: {
-  conversation: ConversationSummary;
+  conversation: { running: boolean };
+  /** 動いている間の言い方（チャットは「生成中」、作業は「実行中」）。 */
+  busyLabel: string;
   onClose: () => void;
-  onTrash: () => void;
+  onTrash?: () => void;
+  onMove: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(props.onClose);
@@ -227,19 +280,219 @@ function RowMenu(props: {
     };
   }, []);
   const running = props.conversation.running;
+  const stopFirst = running ? `${props.busyLabel}は移せません。先に停止してください。` : undefined;
   return (
     <div className="rowmenu" ref={ref} role="group" aria-label="会話の操作">
       <button
         type="button"
         className="rowmenu-item"
         disabled={running}
-        onClick={props.onTrash}
-        title={running ? '生成中は移せません。先に停止してください。' : undefined}
+        onClick={props.onMove}
+        title={stopFirst}
       >
-        ゴミ箱へ移動
+        プロジェクトへ移す…
       </button>
-      {running ? <p className="rowmenu-note">生成中は移せません</p> : null}
+      {props.onTrash ? (
+        <button
+          type="button"
+          className="rowmenu-item"
+          disabled={running}
+          onClick={props.onTrash}
+          title={stopFirst}
+        >
+          ゴミ箱へ移動
+        </button>
+      ) : null}
+      {running ? <p className="rowmenu-note">{props.busyLabel}は移せません</p> : null}
     </div>
+  );
+}
+
+/** 行に添えるプロジェクト名。 */
+function ProjectTag({ name }: { name: string }) {
+  return (
+    <span className="convitem-project" title={`プロジェクト「${name}」`}>
+      {name}
+    </span>
+  );
+}
+
+/** 会話をプロジェクトへ移す・外す（中身は変わらず、どのプロジェクトに入っているかだけが変わる）。 */
+function MoveDialog(props: {
+  target: Moving;
+  projects: ProjectSummary[];
+  onCancel: () => void;
+  onConfirm: (conversationId: string, projectId: string | null) => Promise<UiError | null>;
+  onDone: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<UiError | null>(null);
+  const current = props.target.project?.id ?? '';
+  const [choice, setChoice] = useState<string>(current);
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+  }, []);
+  const title = props.target.title || '（無題）';
+  return (
+    <dialog
+      ref={ref}
+      className="dialog"
+      aria-labelledby="move-dialog-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        props.onCancel();
+      }}
+    >
+      <h2 id="move-dialog-title" className="dialog-title">
+        プロジェクトへ移す
+      </h2>
+      <p>「{title}」を入れるプロジェクトを選んでください。</p>
+      <label className="field">
+        <span className="field-label">プロジェクト</span>
+        <select value={choice} onChange={(e) => setChoice(e.target.value)} autoFocus>
+          <option value="">（プロジェクトに入れない）</option>
+          {props.projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="settings-hint">
+        移した先のプロジェクトの指示と資料が、次に送るときから使われます。これまでのやりとりは変わりません。
+      </p>
+      {props.projects.length === 0 ? (
+        <p className="settings-hint">
+          まだプロジェクトがありません。サイドバーの「プロジェクト」から作れます。
+        </p>
+      ) : null}
+      {error ? <Banner kind="error" error={error} /> : null}
+      <div className="row-actions dialog-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy || choice === current}
+          onClick={() => {
+            setBusy(true);
+            void props.onConfirm(props.target.id, choice === '' ? null : choice).then((err) => {
+              setBusy(false);
+              if (err) setError(err);
+              else props.onDone();
+            });
+          }}
+        >
+          {choice === '' ? 'プロジェクトから外す' : '移す'}
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={props.onCancel}>
+          やめる
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+/** プロジェクトの一覧。「＋」で名前を入れて作る。 */
+function ProjectList(props: {
+  projects: ProjectSummary[];
+  selectedId: string | null;
+  onNew: (name: string) => Promise<UiError | null>;
+  onSelect: (id: string) => void;
+}) {
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState('');
+  const [error, setError] = useState<UiError | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = () => {
+    if (name.trim() === '' || busy) return;
+    setBusy(true);
+    void props.onNew(name.trim()).then((err) => {
+      setBusy(false);
+      if (err) setError(err);
+      else {
+        setNaming(false);
+        setName('');
+        setError(null);
+      }
+    });
+  };
+  return (
+    <section aria-labelledby="project-heading">
+      <div className="sidebar-heading-row">
+        <h2 id="project-heading" className="sidebar-heading">
+          プロジェクト
+        </h2>
+        <button
+          type="button"
+          className="btn-ghost btn-small sidebar-add"
+          aria-expanded={naming}
+          title="新しいプロジェクトを作る"
+          onClick={() => {
+            setNaming((n) => !n);
+            setError(null);
+          }}
+        >
+          ＋ 追加
+        </button>
+      </div>
+      {naming ? (
+        <form
+          className="sidebar-newproject"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <label htmlFor="new-project-name" className="visually-hidden">
+            新しいプロジェクトの名前
+          </label>
+          <input
+            id="new-project-name"
+            value={name}
+            maxLength={100}
+            placeholder="プロジェクトの名前"
+            autoFocus
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setNaming(false);
+              }
+            }}
+          />
+          <button
+            type="submit"
+            className="btn btn-primary btn-small"
+            disabled={busy || name.trim() === ''}
+          >
+            作る
+          </button>
+          {error ? <p className="sidebar-error">{error.message}</p> : null}
+        </form>
+      ) : null}
+      {props.projects.length === 0 ? (
+        <p className="sidebar-empty">まだありません。</p>
+      ) : (
+        <ul className="convlist">
+          {props.projects.map((p) => (
+            <li key={p.id} className="convrow">
+              <button
+                type="button"
+                className="convitem"
+                aria-current={p.id === props.selectedId ? 'page' : undefined}
+                onClick={() => props.onSelect(p.id)}
+                title={p.name}
+              >
+                <span className="convitem-title">{p.name}</span>
+                <span className="convitem-meta">会話 {p.conversationCount} 件</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -364,7 +617,9 @@ function WorkList(props: {
   newOpen: boolean;
   onNew: () => void;
   onSelect: (id: string) => void;
+  onMove: (w: WorkSummary) => void;
 }) {
+  const [menuFor, setMenuFor] = useState<string | null>(null);
   return (
     <section aria-labelledby="work-heading">
       <div className="sidebar-heading-row">
@@ -400,9 +655,32 @@ function WorkList(props: {
                   ) : w.state === 'running' ? (
                     <span className="convitem-running">実行中</span>
                   ) : null}
+                  {w.project ? <ProjectTag name={w.project.name} /> : null}
                   {folderName(w.workspace)} · {formatUpdated(w.updatedAt)}
                 </span>
               </button>
+              <button
+                type="button"
+                className="convitem-more"
+                aria-label={`「${w.title || '無題'}」の操作`}
+                aria-expanded={menuFor === w.id}
+                aria-haspopup="true"
+                title="操作"
+                onClick={() => setMenuFor((m) => (m === w.id ? null : w.id))}
+              >
+                …
+              </button>
+              {menuFor === w.id ? (
+                <RowMenu
+                  conversation={{ running: w.state !== null }}
+                  busyLabel="実行中"
+                  onClose={() => setMenuFor(null)}
+                  onMove={() => {
+                    setMenuFor(null);
+                    props.onMove(w);
+                  }}
+                />
+              ) : null}
             </li>
           ))}
         </ul>

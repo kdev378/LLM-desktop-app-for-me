@@ -28,10 +28,12 @@ import {
   type ApplyRequest,
   type FileRef,
   type WorkAttachmentInput,
+  type ProjectInput,
 } from '../shared/api.js';
 import { ChatService, toUiError, UserFacingError } from './chat.js';
 import { WorkService } from './work.js';
 import { CodeService } from './code.js';
+import { ProjectService } from './projects.js';
 import {
   SettingsService,
   asAppearance,
@@ -163,7 +165,20 @@ async function main(): Promise<void> {
   await app.whenReady();
   restrictSession(logger);
   registerAppProtocol(logger);
-  registerIpc(chat, work, new CodeService(root), settings, new ToolSettings(root, logger), logger);
+  const projects = new ProjectService({
+    root,
+    logger,
+    isBusy: (id) => chat.isRunning(id) || work.isBusy(id),
+  });
+  registerIpc(
+    chat,
+    work,
+    new CodeService(root),
+    projects,
+    settings,
+    new ToolSettings(root, logger),
+    logger,
+  );
   mainWindow = createWindow(config?.ui.theme ?? 'system');
 
   app.on('activate', () => {
@@ -263,6 +278,7 @@ function registerIpc(
   chat: ChatService,
   work: WorkService,
   code: CodeService,
+  projects: ProjectService,
   settings: SettingsService,
   tools: ToolSettings,
   logger: Logger,
@@ -302,9 +318,62 @@ function registerIpc(
     await chat.trash(asString(id, 64));
     return null;
   });
-  handle(CHANNELS.listTrash, () => chat.listTrash());
-  handle(CHANNELS.restoreConversation, (_e, id) => chat.restore(asString(id, 64)));
-  handle(CHANNELS.emptyTrash, (_e, confirm) => chat.emptyTrash(asString(confirm, 16)));
+  // ゴミ箱には会話とプロジェクトの両方が入る（07-data.md「プロジェクトのゴミ箱」）
+  const trashList = async () =>
+    [...(await chat.listTrash()), ...(await projects.listTrash())].sort((a, b) =>
+      (b.deletedAt ?? '').localeCompare(a.deletedAt ?? ''),
+    );
+  handle(CHANNELS.listTrash, trashList);
+  handle(CHANNELS.restoreConversation, async (_e, id) => {
+    await chat.restore(asString(id, 64));
+    return trashList();
+  });
+  handle(CHANNELS.restoreProject, async (_e, id) => {
+    await projects.restore(asString(id, 64));
+    return trashList();
+  });
+  handle(CHANNELS.emptyTrash, async (_e, confirm) => {
+    const r = await chat.emptyTrash(asString(confirm, 16));
+    return { removed: r.removed + (await projects.emptyTrash()) };
+  });
+  // プロジェクト（06-work-and-code.md「P8c」）
+  handle(CHANNELS.listProjects, () => projects.list());
+  handle(CHANNELS.openProject, (_e, id) => projects.open(asString(id, 64)));
+  handle(CHANNELS.createProject, (_e, name) => projects.create(asString(name, 1000)));
+  handle(CHANNELS.updateProject, (_e, raw) => {
+    const r = asRecord(raw);
+    return projects.update(asString(r.id, 64), asProjectInput(r.input));
+  });
+  handle(CHANNELS.addProjectFile, (_e, raw) => {
+    const r = asRecord(raw);
+    return projects.addFile(asString(r.id, 64), asAttachment(r.file));
+  });
+  handle(CHANNELS.removeProjectFile, (_e, raw) => {
+    const r = asRecord(raw);
+    return projects.removeFile(asString(r.id, 64), asString(r.fileId, 64));
+  });
+  handle(CHANNELS.setProjectFileIncluded, (_e, raw) => {
+    const r = asRecord(raw);
+    if (typeof r.include !== 'boolean') throw new Error('引数の形が正しくありません。');
+    return projects.setIncluded(asString(r.id, 64), asString(r.fileId, 64), r.include);
+  });
+  handle(CHANNELS.readProjectFile, (_e, raw) => {
+    const r = asRecord(raw);
+    return projects.readFile(asString(r.id, 64), asString(r.fileId, 64));
+  });
+  handle(CHANNELS.trashProject, async (_e, id) => {
+    await projects.trash(asString(id, 64));
+    return null;
+  });
+  handle(CHANNELS.projectContext, (_e, id) => projects.context(asString(id, 64)));
+  handle(CHANNELS.moveConversation, async (_e, raw) => {
+    const r = asRecord(raw);
+    await projects.move(
+      asString(r.conversationId, 64),
+      r.projectId === null ? null : asString(r.projectId, 64),
+    );
+    return null;
+  });
   handle(CHANNELS.checkAttachment, (_e, raw) => chat.checkAttachment(asAttachment(raw)));
   handle(CHANNELS.readAttachment, (_e, raw) => {
     if (typeof raw !== 'object' || raw === null) throw new Error('引数の形が正しくありません。');
@@ -339,6 +408,7 @@ function registerIpc(
       permission: asString(r.permission, 16) as WorkPermission,
       prompt: asString(r.prompt, 100_000),
       ...asWorkAttachments(r.attachments),
+      ...(typeof r.projectId === 'string' ? { projectId: asString(r.projectId, 64) } : {}),
     });
   });
   handle(CHANNELS.continueWork, (_e, raw) => {
@@ -474,7 +544,8 @@ function asSendRequest(raw: unknown): SendRequest {
   const r = raw as Record<string, unknown>;
   const conversationId = r.conversationId === null ? null : asString(r.conversationId, 64);
   const text = asString(r.text, 1_000_000);
-  if (r.attachments === undefined) return { conversationId, text };
+  const projectId = typeof r.projectId === 'string' ? asString(r.projectId, 64) : null;
+  if (r.attachments === undefined) return { conversationId, text, projectId };
   if (!Array.isArray(r.attachments)) throw new Error('引数の形が正しくありません。');
   // 設定で許せる最大を超えるものは、形の段階で断る（設定どおりの上限は chat.ts で確かめる）
   if (r.attachments.length > IPC_MAX_ATTACHMENTS) {
@@ -482,7 +553,28 @@ function asSendRequest(raw: unknown): SendRequest {
       message: `添付は1つの発言に ${IPC_MAX_ATTACHMENTS} 個までです。`,
     });
   }
-  return { conversationId, text, attachments: r.attachments.map(asAttachment) };
+  return { conversationId, text, projectId, attachments: r.attachments.map(asAttachment) };
+}
+
+function asProjectInput(raw: unknown): ProjectInput {
+  const r = asRecord(raw);
+  const d = asRecord(r.defaults);
+  const optional = (v: unknown, max: number) => (v === null ? null : asString(v, max));
+  const permission = optional(d.permission, 16);
+  if (permission !== null && !['ask', 'autoEdit', 'full'].includes(permission)) {
+    throw new Error('引数の形が正しくありません。');
+  }
+  return {
+    name: asString(r.name, 1000),
+    description: asString(r.description, 10_000),
+    instructions: asString(r.instructions, 200_000),
+    workspace: optional(r.workspace, 4096),
+    defaults: {
+      endpointId: optional(d.endpointId, 64),
+      model: optional(d.model, 500),
+      permission: permission as WorkPermission | null,
+    },
+  };
 }
 
 function asFileRef(raw: unknown): FileRef {

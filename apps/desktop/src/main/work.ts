@@ -17,7 +17,6 @@ import {
   formatUnifiedDiff,
   loadConfig,
   prepareAgentTools,
-  resolveEndpoint,
   saveConfig,
   summarizeArgs,
   textOf,
@@ -35,7 +34,10 @@ import {
   type RunEvent,
   type StoredMessage,
   type ToolPreview,
+  renderProjectFiles,
 } from '@akari/core';
+import { contextView, endpointForSend, projectForSend, type ProjectSend } from './projects.js';
+import { projectNames } from './chat.js';
 import type {
   ApplyConfirm,
   ApplyPreviewView,
@@ -137,13 +139,30 @@ export class WorkService {
   async list(): Promise<WorkSummary[]> {
     const { items, problems } = await this.store.list({ kind: 'agent' });
     for (const p of problems) this.logger.warn('desktop.work.list.problem', { message: p.message });
+    const names = await projectNames(this.root);
     return items.map((h) => ({
       id: h.id,
       title: h.title,
       workspace: h.workspace ?? '',
       updatedAt: h.updatedAt,
       state: this.stateOf(h.id),
+      project:
+        h.projectId && names.has(h.projectId)
+          ? { id: h.projectId, name: names.get(h.projectId)! }
+          : null,
     }));
+  }
+
+  /** 実行中・始めている途中か（プロジェクトへ移す・ゴミ箱へ移すのを断るため）。 */
+  isBusy(id: string): boolean {
+    return this.active.has(id) || this.starting.has(id);
+  }
+
+  /** 次の実行で入れるプロジェクトの指示と資料。 */
+  private async projectView(conv: Conversation): Promise<WorkView['project']> {
+    const { config } = await loadConfig(this.root);
+    const p = await projectForSend(this.root, config, conv.header);
+    return p.send ? contextView(p.send.context) : null;
   }
 
   async open(id: string): Promise<WorkView> {
@@ -157,6 +176,7 @@ export class WorkService {
         running: { runId: live.runId, waiting: live.pending.size > 0 },
         fromStore: false,
         seq: live.seq,
+        project: await this.projectView(live.conv),
       };
     }
     const conv = await this.openStored(id);
@@ -168,6 +188,7 @@ export class WorkService {
       running: null,
       fromStore: true,
       seq: this.seq,
+      project: await this.projectView(conv),
     };
   }
 
@@ -206,7 +227,11 @@ export class WorkService {
     const prompt = checkPrompt(req.prompt);
     const permission = checkPermission(req.permission);
     const workspace = await this.openWorkspace(req.workspace);
-    const setup = await this.setup();
+    const projectId = typeof req.projectId === 'string' ? req.projectId : null;
+    const setup = await this.setup(projectId);
+    if (projectId !== null && !setup.project) {
+      throw new UserFacingError({ message: 'プロジェクトが見つかりません。' });
+    }
     // 付けたファイルは送るときに読む。読めないものがあれば始めない（黙って外さない）
     const files = await readAttachments(req.attachments, workspace, setup.config);
     // 準備ができてから会話を作る（失敗して空の作業が残らないように）
@@ -216,6 +241,7 @@ export class WorkService {
           kind: 'agent',
           workspace: workspace.root,
           settings: { endpointId: setup.endpoint.id, model: setup.model },
+          projectId,
         }),
       workspace,
       permission,
@@ -241,7 +267,7 @@ export class WorkService {
         });
       }
       const workspace = await this.openWorkspace(conv.header.workspace);
-      const setup = await this.setup();
+      const setup = await this.setup(conv.header.projectId);
       const files = await readAttachments(req.attachments, workspace, setup.config);
       return await this.launch(async () => conv, workspace, permission, prompt, setup, files);
     } finally {
@@ -369,7 +395,7 @@ export class WorkService {
 
   // ---------------- 実行 ----------------
 
-  private async setup(): Promise<Setup> {
+  private async setup(projectId: string | null): Promise<Setup> {
     // 設定は毎回読み直す（CLI で変えた直後でも、それが使われるように）
     const { config } = await loadConfig(this.root);
     if (config.endpoints.length === 0) {
@@ -378,15 +404,28 @@ export class WorkService {
         hint: '設定の「接続先」で、使うサーバを追加してください。',
       });
     }
+    const project = await projectForSend(this.root, config, { projectId });
     let endpoint: ResolvedEndpoint;
+    let projectModel: string | null;
     try {
-      endpoint = await resolveEndpoint(config, null, this.root);
+      ({ endpoint, model: projectModel } = await endpointForSend(
+        this.root,
+        config,
+        project.send?.project ?? null,
+      ));
     } catch (err) {
       throw new UserFacingError(toUiError(err));
     }
     const provider = createProvider(endpoint, { logger: this.logger });
-    const model = await this.pickModel(endpoint, () => provider.listModels());
-    return { config, endpoint, provider, model };
+    const model = projectModel ?? (await this.pickModel(endpoint, () => provider.listModels()));
+    return {
+      config,
+      endpoint,
+      provider,
+      model,
+      project: project.send,
+      projectNotice: project.notice ?? null,
+    };
   }
 
   /**
@@ -398,7 +437,7 @@ export class WorkService {
     workspace: Workspace,
     permission: WorkPermission,
     prompt: string,
-    { config, endpoint, provider, model }: Setup,
+    { config, endpoint, provider, model, project, projectNotice }: Setup,
     files: ReadAttachment[],
   ): Promise<StartWorkResult> {
     const scope = 'all' as const;
@@ -456,6 +495,12 @@ export class WorkService {
           endpointId: endpoint.id,
         },
         permissionMode: permission,
+        ...(project
+          ? {
+              projectInstructions: project.context.instructions,
+              projectFiles: renderProjectFiles(project.context),
+            }
+          : {}),
         toolNames,
         extraTools: agentExtraTools(prepared, scope),
         maxSteps: config.agent.maxSteps,
@@ -495,6 +540,9 @@ export class WorkService {
         message,
       })),
       ...prepared.notices.map((n): WorkEvent => ({ type: 'notice', ...n })),
+      ...(projectNotice
+        ? [{ type: 'notice', level: 'warn', message: projectNotice } satisfies WorkEvent]
+        : []),
     ];
     live.done = this.drive(
       live,
@@ -786,6 +834,10 @@ type Setup = {
   endpoint: ResolvedEndpoint;
   provider: ReturnType<typeof createProvider>;
   model: string;
+  /** プロジェクトの作業なら、その指示と資料（06-work-and-code.md「P8c」）。 */
+  project: ProjectSend | null;
+  /** 入っているプロジェクトが見つからないときの知らせ（無しで続ける）。 */
+  projectNotice: string | null;
 };
 
 type ReadAttachment = { name: string; data: Uint8Array; keepPath: boolean };
