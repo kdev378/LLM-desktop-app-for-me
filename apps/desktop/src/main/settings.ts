@@ -40,6 +40,7 @@ import type {
   ProbeResult,
   SettingsView,
   UiError,
+  LogLevelSetting,
 } from '../shared/api.js';
 import { UserFacingError, toUiError } from './chat.js';
 import { mcpView, memoryView, webView } from './settings-tools.js';
@@ -119,6 +120,7 @@ export class SettingsService {
       configPath: tildify(paths.config(this.root)),
       credentialsPath: tildify(paths.credentials(this.root)),
       credentialsWarning,
+      logLevel: config.logging.level,
     };
   }
 
@@ -284,6 +286,18 @@ export class SettingsService {
       density: next.ui.density,
       fontScale: next.ui.fontScale,
     });
+    return this.view();
+  }
+
+  /**
+   * ログの水準を変える（09-security.md「ログ」）。設定ファイルに残し、動いているロガーにもすぐ効かせる。
+   * CLI も同じ設定を読む。
+   */
+  async setLogLevel(level: LogLevelSetting): Promise<SettingsView> {
+    const before = this.logger.getLevel();
+    await this.update((c) => ({ ...c, logging: { ...c.logging, level } }));
+    this.logger.setLevel(level);
+    this.logger.info('desktop.settings.logLevel', { from: before, to: level });
     return this.view();
   }
 

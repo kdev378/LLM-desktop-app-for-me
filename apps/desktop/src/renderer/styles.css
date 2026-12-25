@@ -2516,3 +2516,11 @@ select {
 .chat-header .chat-title {
   min-width: 0;
 }
+
+.log-level {
+  margin-top: var(--space-6);
+}
+
+.cli-status p {
+  margin: 0 0 var(--space-2);
+}

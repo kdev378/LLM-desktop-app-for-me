@@ -14,7 +14,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
-import { akariHome, createLogger, loadConfig, type Logger } from '@akari/core';
+import { akariHome, createLogger, housekeeping, loadConfig, type Logger } from '@akari/core';
 import {
   CHANNELS,
   type ChatEvent,
@@ -29,11 +29,13 @@ import {
   type FileRef,
   type WorkAttachmentInput,
   type ProjectInput,
+  type LogLevelSetting,
 } from '../shared/api.js';
 import { ChatService, toUiError, UserFacingError } from './chat.js';
 import { WorkService } from './work.js';
 import { CodeService } from './code.js';
 import { ProjectService } from './projects.js';
+import { CliInstaller } from './cli-install.js';
 import {
   SettingsService,
   asAppearance,
@@ -100,11 +102,26 @@ if (!app.requestSingleInstanceLock()) {
 
 let mainWindow: BrowserWindow | null = null;
 
+/**
+ * バージョンとコミット（例: 0.1.0 (4ba4e8b45021)）。配布物では tools/dist.mjs が dist/build-info.json を書く。
+ * ソースから動かしたときは「dev」。
+ */
+async function versionLabel(): Promise<string> {
+  const commit = await fs
+    .readFile(new URL('../build-info.json', import.meta.url), 'utf8')
+    .then((t) => String((JSON.parse(t) as { commit?: unknown }).commit ?? 'dev'))
+    .catch(() => 'dev');
+  return `${app.getVersion()} (${commit})`;
+}
+
 async function main(): Promise<void> {
+  const version = await versionLabel();
   const { config } = await loadConfig(root).catch(() => ({ config: null }));
   const logger = createLogger({ level: config?.logging.level ?? 'info', dir: `${root}/logs` });
   await logger.prune(config?.logging.retainDays ?? 14).catch(() => 0);
-  logger.info('desktop.start', { version: app.getVersion(), electron: process.versions.electron });
+  logger.info('desktop.start', { version, electron: process.versions.electron });
+  // 30日を過ぎたゴミ箱と、古い変更前のバックアップを消す（起動を待たせない）
+  void housekeeping(root).then((r) => logger.info('desktop.housekeeping', r));
 
   const chat = new ChatService({
     root,
@@ -130,7 +147,7 @@ async function main(): Promise<void> {
   const settings = new SettingsService({
     root,
     logger,
-    version: app.getVersion(),
+    version,
     onEndpointChanged: (id) => chat.forgetEndpoint(id),
     onAppearanceChanged: (ui) => {
       nativeTheme.themeSource = ui.theme;
@@ -177,7 +194,9 @@ async function main(): Promise<void> {
     projects,
     settings,
     new ToolSettings(root, logger),
+    new CliInstaller({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, logger }),
     logger,
+    version,
   );
   mainWindow = createWindow(config?.ui.theme ?? 'system');
 
@@ -281,7 +300,9 @@ function registerIpc(
   projects: ProjectService,
   settings: SettingsService,
   tools: ToolSettings,
+  cli: CliInstaller,
   logger: Logger,
+  version: string,
 ): void {
   const handle = <T>(
     channel: string,
@@ -302,7 +323,7 @@ function registerIpc(
     });
   };
 
-  handle(CHANNELS.info, () => chat.info(app.getVersion()));
+  handle(CHANNELS.info, () => chat.info(version));
   handle(CHANNELS.listConversations, () => chat.list());
   handle(CHANNELS.openConversation, (_e, id) => chat.open(asString(id, 64)));
   handle(CHANNELS.send, (_e, raw) => chat.send(asSendRequest(raw)));
@@ -487,6 +508,16 @@ function registerIpc(
   handle(CHANNELS.listModels, (_e, raw) => settings.listModels(asModelListRequest(raw)));
   handle(CHANNELS.probeEndpoint, (_e, raw) => settings.probe(asProbeRequest(raw)));
   handle(CHANNELS.setAppearance, (_e, raw) => settings.setAppearance(asAppearance(raw)));
+  handle(CHANNELS.cliStatus, () => cli.status());
+  handle(CHANNELS.installCli, () => cli.install());
+  handle(CHANNELS.uninstallCli, () => cli.uninstall());
+  handle(CHANNELS.setLogLevel, (_e, level) => {
+    const v = asString(level, 16);
+    if (!['error', 'warn', 'info', 'debug', 'trace'].includes(v)) {
+      throw new Error('引数の形が正しくありません。');
+    }
+    return settings.setLogLevel(v as LogLevelSetting);
+  });
   // MCP・Web・記憶（P7c-2）。変えたら設定全体を返す
   const then = (p: Promise<void>) => p.then(() => settings.view());
   handle(CHANNELS.mcpPreview, (_e, raw) => tools.mcpPreview(asMcpPreviewRequest(raw)));

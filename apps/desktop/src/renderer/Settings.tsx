@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react';
-import type { Appearance, ExportResult, SettingsView, UiError } from '../shared/api';
+import type {
+  Appearance,
+  ExportResult,
+  LogLevelSetting,
+  SettingsView,
+  UiError,
+} from '../shared/api';
 import { akari } from './api';
 import { Banner } from './ChatView';
+import { CliSettings } from './CliSettings';
 import { EndpointSettings } from './EndpointSettings';
 import { McpSettings } from './McpSettings';
 import { MemorySettings } from './MemorySettings';
-import { Segmented } from './settings-parts';
+import { Segmented, type SectionProps } from './settings-parts';
 import { TrashSettings } from './TrashSettings';
 import { WebSettings } from './WebSettings';
 
@@ -15,7 +22,7 @@ import { WebSettings } from './WebSettings';
  */
 
 export type SettingsSection =
-  'endpoints' | 'mcp' | 'web' | 'memory' | 'appearance' | 'trash' | 'report';
+  'endpoints' | 'mcp' | 'web' | 'memory' | 'appearance' | 'terminal' | 'trash' | 'report';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'endpoints', label: '接続先' },
@@ -23,6 +30,7 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'web', label: 'Web' },
   { id: 'memory', label: '記憶' },
   { id: 'appearance', label: '見た目' },
+  { id: 'terminal', label: 'ターミナル' },
   { id: 'trash', label: 'ゴミ箱' },
   { id: 'report', label: '問題の報告' },
 ];
@@ -116,8 +124,11 @@ export function Settings({
               {section === 'appearance' ? (
                 <AppearanceSettings settings={settings} onChanged={changed} />
               ) : null}
+              {section === 'terminal' ? <CliSettings /> : null}
               {section === 'trash' ? <TrashSettings onRestored={onConversationsChanged} /> : null}
-              {section === 'report' ? <ReportSettings version={version} /> : null}
+              {section === 'report' ? (
+                <ReportSettings version={version} settings={settings} onChanged={changed} />
+              ) : null}
               <p className="settings-foot">
                 設定ファイル（<span className="mono">{settings.configPath}</span>）は CLI
                 と共通です。どちらで変えても両方に反映されます。
@@ -208,7 +219,11 @@ function nearestScale(v: number): number {
 
 // ---- 問題の報告 ----
 
-function ReportSettings({ version }: { version: string | null }) {
+function ReportSettings({
+  version,
+  settings,
+  onChanged,
+}: { version: string | null } & SectionProps) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [error, setError] = useState<UiError | null>(null);
@@ -262,6 +277,81 @@ function ReportSettings({ version }: { version: string | null }) {
           </div>
         ) : null}
       </div>
+      <LogLevel settings={settings} onChanged={onChanged} />
     </section>
+  );
+}
+
+const LOG_LEVELS: Array<{ value: LogLevelSetting; label: string }> = [
+  { value: 'info', label: 'ふつう（info）' },
+  { value: 'debug', label: 'くわしく（debug）' },
+  { value: 'trace', label: '会話の内容も（trace）' },
+];
+
+/** ログの水準（09-security.md「ログ」）。trace は会話の内容が残るため、確かめてから切り替える。 */
+function LogLevel({ settings, onChanged }: SectionProps) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<UiError | null>(null);
+  const current = settings.logLevel;
+  // 設定ファイルで error / warn にしてあれば、その値も選べるように出す
+  const options = LOG_LEVELS.some((o) => o.value === current)
+    ? LOG_LEVELS
+    : [{ value: current, label: `設定ファイルの値（${current}）` }, ...LOG_LEVELS];
+  const apply = async (level: LogLevelSetting) => {
+    setBusy(true);
+    setError(null);
+    const r = await akari.setLogLevel(level);
+    setBusy(false);
+    setAsking(false);
+    if (r.ok) onChanged(r.value);
+    else setError(r.error);
+  };
+  return (
+    <div className="log-level">
+      <h3 className="settings-h3">ログ</h3>
+      <Segmented
+        legend="記録のくわしさ"
+        name="log-level"
+        value={current}
+        options={options}
+        disabled={busy || settings.readOnly !== null}
+        onChange={(v) => {
+          if (v === 'trace') setAsking(true);
+          else void apply(v);
+        }}
+        hint="すぐに効きます（再起動は要りません）。CLI も同じ設定を使います。ログは14日で消えます。"
+      />
+      {asking ? (
+        <div className="confirm" role="group" aria-label="会話の内容をログに残す確認">
+          <p>
+            <strong>会話の内容がログに残ります。</strong>
+            送った文・返ってきた文・道具の結果が、そのままログのファイルに書かれます（鍵は伏せます）。
+            問題を調べ終えたら「ふつう」に戻してください。
+          </p>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn btn-danger btn-small"
+              disabled={busy}
+              onClick={() => void apply('trace')}
+            >
+              会話の内容も残す
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              onClick={() => setAsking(false)}
+            >
+              やめる
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {current === 'trace' ? (
+        <Banner kind="warn" error={{ message: 'いまは会話の内容もログに残しています。' }} />
+      ) : null}
+      {error ? <Banner kind="error" error={error} /> : null}
+    </div>
   );
 }

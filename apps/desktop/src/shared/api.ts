@@ -334,7 +334,11 @@ export type SettingsView = {
   credentialsPath: string;
   /** credentials.json の権限が絞れていないなど。 */
   credentialsWarning: string | null;
+  /** ログの水準（09-security.md「ログ」）。trace では会話の内容もログに残る。 */
+  logLevel: LogLevelSetting;
 };
+
+export type LogLevelSetting = 'error' | 'warn' | 'info' | 'debug' | 'trace';
 
 /** 鍵の入れ方。keep は編集のときだけ（今の鍵をそのまま使う）。 */
 export type KeyInput =
@@ -382,6 +386,20 @@ export type ProbeResult = { probe: ProbeView; settings: SettingsView };
 
 /** 書き出した診断。取り消したときは null。 */
 export type ExportResult = { path: string; includes: string[]; excludes: string[] };
+
+/**
+ * ターミナルから CLI を呼べるようにしてあるか（09-security.md「P9 で決めたこと」）。
+ * unavailable: この入れ方では使えない（ソースから / AppImage）。conflict: 置き場にほかのものがある。
+ */
+export type CliStatus = {
+  state: 'unavailable' | 'installed' | 'not-installed' | 'conflict';
+  /** リンクの場所（macOS / Linux）か、PATH に足すフォルダ（Windows）。 */
+  where: string | null;
+  /** 理由や次にすること。 */
+  note: string | null;
+  /** つなぐときに管理者のパスワードを聞かれる（macOS）。 */
+  needsAdmin: boolean;
+};
 
 // ---- 作業（エージェント実行。docs/spec/11-roadmap.md「P8 の設計」） ----
 
@@ -660,6 +678,14 @@ export type AkariApi = {
   listModels(req: ModelListRequest): Promise<Result<ModelOption[]>>;
   probeEndpoint(req: ProbeRequest): Promise<Result<ProbeResult>>;
   setAppearance(patch: Partial<Appearance>): Promise<Result<SettingsView>>;
+  /** ターミナルから CLI を呼べるようにしてあるか。 */
+  cliStatus(): Promise<Result<CliStatus>>;
+  /** ターミナルから akari で呼べるようにする。 */
+  installCli(): Promise<Result<CliStatus>>;
+  /** 上の取り消し。自分が置いたものだけを消す。 */
+  uninstallCli(): Promise<Result<CliStatus>>;
+  /** ログの水準を変える。再起動なしで効く。 */
+  setLogLevel(level: LogLevelSetting): Promise<Result<SettingsView>>;
   /** 保存先を選ぶ画面を出して、診断を書き出す。取り消したら null。 */
   exportDiagnostics(): Promise<Result<ExportResult | null>>;
   /** 追加する内容（input）か、登録済みのもの（id）について、同意の文を作る。何も保存しない。 */
@@ -763,6 +789,10 @@ export const CHANNELS = {
   listModels: 'akari:settings:models',
   probeEndpoint: 'akari:settings:probe',
   setAppearance: 'akari:settings:appearance',
+  setLogLevel: 'akari:settings:log-level',
+  cliStatus: 'akari:cli:status',
+  installCli: 'akari:cli:install',
+  uninstallCli: 'akari:cli:uninstall',
   exportDiagnostics: 'akari:settings:export-diagnostics',
   mcpPreview: 'akari:settings:mcp-preview',
   mcpAdd: 'akari:settings:mcp-add',

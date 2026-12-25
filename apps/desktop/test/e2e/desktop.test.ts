@@ -84,6 +84,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'checkAttachment',
       'checkFolder',
       'checkWorkFile',
+      'cliStatus',
       'codeDiff',
       'continueMessage',
       'continueWork',
@@ -94,6 +95,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'emptyTrash',
       'exportDiagnostics',
       'info',
+      'installCli',
       'listCodeFiles',
       'listConversations',
       'listModels',
@@ -131,6 +133,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'selectBranch',
       'send',
       'setAppearance',
+      'setLogLevel',
       'setProjectFileIncluded',
       'settings',
       'startWork',
@@ -139,6 +142,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       'trashConversation',
       'trashProject',
       'undoWork',
+      'uninstallCli',
       'updateEndpoint',
       'updateProject',
       'useEndpoint',
@@ -164,6 +168,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
         }),
         a.setAppearance({ theme: 'neon' as unknown as 'dark' }),
         a.setAppearance({ fontScale: 5 }),
+        a.setLogLevel('verbose' as never),
         a.useEndpoint('NOPE'),
         // 引数の形が違う MCP・鍵を保存させようとする Web・無い接続先を指す記憶
         a.mcpPreview({
@@ -183,7 +188,7 @@ test('画面から require・Node・外部URLへ届かない。橋は決めた�
       ]);
       return r.map((x) => x.ok);
     });
-    assert.deepEqual(bad, Array(11).fill(false));
+    assert.deepEqual(bad, Array(12).fill(false));
     assert.match(String(probe.fetchExternal), /^blocked/);
     assert.match(String(probe.fetchLocal), /^blocked/);
     assert.equal(probe.windowOpen, 'denied');

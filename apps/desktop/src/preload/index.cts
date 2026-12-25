@@ -46,6 +46,10 @@ const CH: typeof ChannelList = {
   listModels: 'akari:settings:models',
   probeEndpoint: 'akari:settings:probe',
   setAppearance: 'akari:settings:appearance',
+  setLogLevel: 'akari:settings:log-level',
+  cliStatus: 'akari:cli:status',
+  installCli: 'akari:cli:install',
+  uninstallCli: 'akari:cli:uninstall',
   exportDiagnostics: 'akari:settings:export-diagnostics',
   mcpPreview: 'akari:settings:mcp-preview',
   mcpAdd: 'akari:settings:mcp-add',
@@ -188,6 +192,10 @@ const api: AkariApi = {
       endpointId: req.endpointId,
     }),
   probeEndpoint: (req) => ipcRenderer.invoke(CH.probeEndpoint, { id: req.id, model: req.model }),
+  setLogLevel: (level) => ipcRenderer.invoke(CH.setLogLevel, level),
+  cliStatus: () => ipcRenderer.invoke(CH.cliStatus),
+  installCli: () => ipcRenderer.invoke(CH.installCli),
+  uninstallCli: () => ipcRenderer.invoke(CH.uninstallCli),
   setAppearance: (patch) =>
     ipcRenderer.invoke(CH.setAppearance, {
       theme: patch.theme,
