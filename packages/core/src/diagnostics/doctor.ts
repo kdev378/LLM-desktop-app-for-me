@@ -2,7 +2,7 @@ import os from 'node:os';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { paths, tildify } from '../util/paths.js';
-import { redact } from './redact.js';
+import { redact, registerSecret } from './redact.js';
 import { loadConfig } from '../config/config.js';
 import { loadCredentials, resolveKey } from '../config/credentials.js';
 import { isExternalUrl, resolveEndpoint } from '../config/endpoints.js';
@@ -58,6 +58,8 @@ export async function collectDiagnostics(opts: CollectOptions = {}): Promise<Dia
     credentials: { schemaVersion: 1, keys: {} },
     permissionWarning: 'credentials.json を読めませんでした。',
   }));
+  // ハーネスAPI のトークン（server.json）も秘密として扱い、ログの行に混ざっていても伏せる
+  registerSecret(await readHarnessToken(root));
 
   const endpoints: EndpointDiagnostic[] = [];
   for (const ep of config.endpoints) {
@@ -116,8 +118,20 @@ export async function collectDiagnostics(opts: CollectOptions = {}): Promise<Dia
       concurrency: config.concurrency,
     },
     storage: await measureStorage(root),
-    logs: opts.logger ? await opts.logger.tail(opts.logLines ?? 500) : [],
+    logs: opts.logger ? withoutContent(await opts.logger.tail(opts.logLines ?? 500)) : [],
   };
+}
+
+/**
+ * trace の行は会話の内容（送った本文・返ってきた本文）を含みうるため、診断には入れない
+ * （09-security.md「診断の書き出し」: 会話の本文を含めない）。外したことは1行で残す。
+ */
+function withoutContent(lines: string[]): string[] {
+  const kept = lines.filter((l) => !l.includes('"level":"trace"'));
+  const dropped = lines.length - kept.length;
+  return dropped > 0
+    ? [...kept, `（trace の ${dropped} 行は、会話の内容を含みうるため入れていません）`]
+    : kept;
 }
 
 async function measureStorage(root: string) {
@@ -217,4 +231,16 @@ export function formatDiagnostics(d: DiagnosticsBundle): string {
   lines.push('このファイルに含まれないもの: APIキー、会話の本文、ファイルの中身。');
   lines.push('ホームディレクトリのパスは ~ に置き換えてあります。');
   return redact(lines.join('\n')) + '\n';
+}
+
+/** ハーネスAPI のトークン。server.json が無い・読めなければ null。 */
+async function readHarnessToken(root: string): Promise<string | null> {
+  try {
+    const data = JSON.parse(await fsp.readFile(path.join(root, 'server.json'), 'utf8')) as {
+      token?: unknown;
+    };
+    return typeof data.token === 'string' ? data.token : null;
+  } catch {
+    return null;
+  }
 }

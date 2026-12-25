@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createProvider, getProviderError } from '../dist/index.js';
+import { createLogger, createProvider, getProviderError } from '../dist/index.js';
 import { startFakeServer } from './fake-server.ts';
 
 function endpoint(url: string, over: Record<string, unknown> = {}) {
@@ -489,5 +489,27 @@ test('求められなければ、履歴の思考は送らない（入力の reas
     messages: Array<Record<string, unknown>>;
   };
   assert.ok(body.messages.every((m) => !('reasoning_content' in m) && !('reasoning' in m)));
+  await s.close();
+});
+
+test('ログが trace のときだけ、送った本文と受け取った本文を残す（鍵は残さない）', async () => {
+  const s = await startFakeServer({ kind: 'text', chunks: ['秘密の', '答え'] });
+  const ep = endpoint(s.url, { apiKey: 'sk-test-SECRET-123' });
+  const lines: string[] = [];
+  const traceLogger = createLogger({ level: 'trace', sink: (l) => lines.push(l) });
+  await collect(createProvider(ep, { logger: traceLogger }).chat(req));
+  const events = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+  const sent = events.find((e) => e.event === 'provider.request.body');
+  const got = events.find((e) => e.event === 'provider.response.body');
+  assert.ok(sent && got);
+  assert.match(JSON.stringify(sent.body), /"hi"/);
+  assert.equal(got.text, '秘密の答え');
+  assert.ok(!lines.join('\n').includes('SECRET-123'), '鍵はログに入らない');
+
+  const infoLines: string[] = [];
+  const infoLogger = createLogger({ level: 'debug', sink: (l) => infoLines.push(l) });
+  await collect(createProvider(ep, { logger: infoLogger }).chat(req));
+  assert.ok(!infoLines.join('\n').includes('秘密の'), 'debug 以下では本文を残さない');
+  assert.ok(!infoLines.join('\n').includes('"hi"'));
   await s.close();
 });

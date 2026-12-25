@@ -6,6 +6,7 @@ import {
   createProvider,
   loadConfig,
   readJson as readJsonFile,
+  registerSecret,
   resolveEndpoint,
   writeJsonAtomic,
   type Logger,
@@ -57,6 +58,8 @@ type ServerFile = {
 export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   const { config } = await loadConfig(opts.root);
   const token = await loadOrCreateToken(opts.root);
+  // ログや --json の出力に混ざっても伏せる（09-security.md）
+  registerSecret(token);
   const policy: AccessPolicy = { port: opts.port, token, allowOrigins: config.server.allowOrigins };
   const runs = new RunManager({
     root: opts.root,

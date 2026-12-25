@@ -443,3 +443,4 @@ export {
   type WebNotice,
   type WebToolsOptions,
 } from './web/tools.js';
+export { housekeeping, type HousekeepingResult } from './store/housekeeping.js';

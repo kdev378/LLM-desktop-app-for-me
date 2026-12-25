@@ -4,7 +4,7 @@ import { collectDiagnostics, formatDiagnostics, findEndpoint, updateEndpoint } f
 import { createContext, persist, type GlobalOptions } from '../context.js';
 import { out, c, formatBytes } from '../term.js';
 import { ExitError, EXIT } from '../exit.js';
-import { VERSION } from '../version.js';
+import { VERSION, COMMIT } from '../version.js';
 
 export type DoctorOptions = GlobalOptions & { export?: string; noProbe?: boolean };
 
@@ -13,7 +13,7 @@ export async function doctorCommand(opts: DoctorOptions): Promise<void> {
   const ctx = await createContext(opts);
   const bundle = await collectDiagnostics({
     root: ctx.root,
-    version: VERSION,
+    version: `${VERSION} (${COMMIT})`,
     logger: ctx.logger,
     probe: opts.noProbe !== true,
   });

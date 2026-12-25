@@ -5,6 +5,7 @@ import {
   createLogger,
   resolveEndpoint,
   akariHome,
+  housekeeping,
   type Config,
   type Logger,
   type ResolvedEndpoint,
@@ -46,6 +47,14 @@ export async function createContext(opts: GlobalOptions): Promise<CliContext> {
   const level: LogLevel = opts.verbose ? 'debug' : config.logging.level;
   const logger = createLogger({ level, dir: `${root}/logs` });
   await logger.prune(config.logging.retainDays).catch(() => 0);
+  // 30日を過ぎたゴミ箱と、古い変更前のバックアップを消す（07-data.md）。失敗しても続ける
+  const swept = await housekeeping(root);
+  if (
+    swept.trashedConversations + swept.trashedProjects + swept.backups > 0 ||
+    swept.errors.length > 0
+  ) {
+    logger.info('housekeeping', swept);
+  }
 
   // 設定の問題は --json でも標準エラーへ出す。黙って既定で動かさない。
   for (const p of problems) {

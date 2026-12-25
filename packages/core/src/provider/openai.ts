@@ -193,8 +193,25 @@ class OpenAiCompatibleProvider implements Provider {
         await sleep(delay, signal);
       }
       let started = false;
+      // trace のときだけ、受け取った本文を集めて終わりに残す
+      const traced = this.log?.isEnabled('trace')
+        ? { text: '', reasoning: '', toolCalls: [] as Array<{ name: string; arguments: string }> }
+        : null;
       try {
         for await (const ev of this.chatOnce(req, signal)) {
+          if (traced) {
+            if (ev.type === 'text-delta') traced.text += ev.text;
+            else if (ev.type === 'reasoning-delta') traced.reasoning += ev.text;
+            else if (ev.type === 'tool-call')
+              traced.toolCalls.push({ name: ev.name, arguments: ev.argumentsRaw });
+            else if (ev.type === 'finish')
+              this.log?.trace('provider.response.body', {
+                endpointId: this.endpointId,
+                model: req.model,
+                reason: ev.reason,
+                ...traced,
+              });
+          }
           if (ev.type === 'error') {
             if (!started && isRetriableBeforeFirstByte(ev.error) && attempt < delays.length - 1) {
               lastError = ev.error;
@@ -240,6 +257,10 @@ class OpenAiCompatibleProvider implements Provider {
     // 落とせる数だけ再送の機会がある（+1 が最初の1回、+1 が履歴の思考を載せての送り直し）。
     for (let pass = 0; pass < OPTIONAL_PARAMS.length + 2; pass++) {
       const body = buildRequestBody(req, true, dropped, { replayReasoning: this.replayReasoning });
+      // trace のときだけ、送る本文をそのまま残す（09-security.md「ログ」。鍵はヘッダにあり、ここには入らない）
+      if (this.log?.isEnabled('trace')) {
+        this.log.trace('provider.request.body', { endpointId: this.endpointId, body });
+      }
       // 応答ヘッダまでと最初のトークンまでを、ひとつの持ち時間で見る。
       // 分けると「10秒で接続打ち切り」がモデルの読み込み待ちに当たってしまう。
       const timer = withTimeout(signal, this.ep.timeoutMs, { akari: 'first-token-timeout' });

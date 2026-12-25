@@ -142,8 +142,17 @@ export class BuiltinEmbedder implements Embedder {
         '--runtime',
         this.opts.runtime ?? 'auto',
       ],
-      // 呼んだ Akari が終わっても、係は使われなくなるまで残る（ほかの Akari が使う）
-      { detached: true, stdio: 'ignore', windowsHide: true },
+      // 呼んだ Akari が終わっても、係は使われなくなるまで残る（ほかの Akari が使う）。
+      // デスクトップから呼ぶと process.execPath はアプリ本体なので、Node として動かすよう伝える
+      // （伝えないと、配布物ではアプリがもう1つ起動するだけで係は始まらない）
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: process.versions.electron
+          ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+          : process.env,
+      },
     );
     child.unref();
     const until = Date.now() + (this.opts.startTimeoutMs ?? 60_000);
