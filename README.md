@@ -36,23 +36,72 @@ Akari は **1エージェント分の手足**。
         └─ 統合役(権限あり) ─→ git merge   ← 外部ツールの担当
 ```
 
-## 現在の状態
+## インストール
 
-**CLI からエージェントが動きます。** → [動かし方](docs/getting-started.md) / [コマンド一覧](docs/commands.md) / [実機テスト手順](docs/testing.md) / [仕様](docs/spec/README.md)
+インストーラは GitHub の **Actions** で作っています（Releases にはまだ出していません）。
+
+1. このリポジトリの「Actions」→「インストーラを作る」→ いちばん新しい成功した実行を開く
+   （無ければ「Run workflow」で作る。15〜20分ほど）
+2. 下の「Artifacts」から、自分の OS の分を落とす（zip に入っています）
+
+| OS | ファイル | 入れ方 |
+|---|---|---|
+| Windows | `Akari-<版>-win-x64.exe` | 開いて案内どおりに。管理者権限は要りません（自分のユーザーにだけ入る） |
+| macOS（Apple Silicon） | `Akari-<版>-mac-arm64.dmg` | 開いて Akari を「アプリケーション」へ |
+| macOS（Intel） | `Akari-<版>-mac-x64.dmg` | 同上 |
+| Linux（Debian / Ubuntu など） | `Akari-<版>-linux-amd64.deb` | `sudo apt install ./Akari-<版>-linux-amd64.deb` |
+| Linux（ほか） | `Akari-<版>-linux-x86_64.AppImage` | `chmod +x` してから開く（CLI は使えません。CLI も使うなら .deb） |
+
+### 「開けない」と言われたら（署名していないため）
+
+Akari はまだ署名をしていません（証明書が有料のため）。初回だけ、OS が止めます。
+
+- **Windows**: 「Windows によって PC が保護されました」と出たら、**「詳細情報」→「実行」**。
+- **macOS**: 「開けません」「壊れている」と出たら、ターミナルで次を一度だけ実行してから開き直します。
+
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/Akari.app
+  ```
+
+  （ダウンロードしたものに付く「隔離」の印を外すだけです。アプリの中身は変わりません）
+- **Linux（AppImage）**: 開けないときは、ファイルに実行の許可を付けます（`chmod +x Akari-*.AppImage`）。
+
+### 最初の起動
+
+1. 起動すると「接続先がありません」と出ます。**「設定」→「接続先」**で、使っている LLM サーバの URL を足します
+   （Ollama なら `http://localhost:11434/v1`、LM Studio なら `http://localhost:1234/v1`）。
+2. 左上の「＋ 新しい会話」で話しかけます。ファイルを触らせたいときは「作業」、差分を見るのは「コード」。
+
+### ターミナルからも使う（CLI）
+
+CLI もアプリに入っています。**「設定」→「ターミナル」→「つなぐ」**を押すと、新しいターミナルで `akari` と打てます
+（macOS は Mac のパスワードを聞かれます）。同じ画面の「やめる」で元に戻ります。設定・会話はアプリと共通です。
+
+```sh
+akari --version        # 0.1.0 (コミット) と出れば使えます
+akari                  # 対話画面
+akari run "READMEのtypoを直して"
+```
+
+コマンドの一覧は [docs/commands.md](docs/commands.md)。
+
+### アンインストール
+
+先に「設定」→「ターミナル」→「やめる」を押してから（押し忘れると、`akari` のリンクや PATH の項目が残ります）、
+OS のふつうの方法で消します（Windows は「アプリ」の一覧、macOS は「アプリケーション」からゴミ箱へ、.deb は `sudo apt remove akari`）。
+会話と設定は消えません（`~/.akari`。Windows は `%USERPROFILE%\.akari`）。要らなければ手で消します。
+
+## ソースから動かす
 
 ```sh
 pnpm install && pnpm build
+pnpm desktop                                            # デスクトップアプリ
 node apps/cli/dist/index.js config endpoints add --name "ローカル" --url http://localhost:11434/v1
 node apps/cli/dist/index.js run "READMEのtypoを直して"   # 承認を挟んでファイルを編集
-node apps/cli/dist/index.js diff                        # 何を変えたか
-node apps/cli/dist/index.js undo                        # 元に戻す
+pnpm dist                                               # この OS のインストーラを dist-app/out に作る
 ```
 
-作業フォルダの外は触れません。書き込みとコマンド実行は承認制で、実行単位で取り消せます。
-
-外部のツールから頼む口（ハーネスAPI・MCP）、作業フォルダの索引（記憶）、Web 検索もあります。
-デスクトップアプリ（`pnpm desktop`）は Chat と設定画面（接続先・見た目・診断の書き出し）まで。
-Work / Code の画面はまだありません（`docs/spec/11-roadmap.md` の P8）。
+→ [動かし方](docs/getting-started.md) / [コマンド一覧](docs/commands.md) / [実機テスト手順](docs/testing.md) / [仕様](docs/spec/README.md)
 
 実装の順序と、各段階で何が確かめられるようになるかは
 [`docs/spec/11-roadmap.md`](docs/spec/11-roadmap.md) にある。
@@ -64,9 +113,13 @@ docs/spec/          製品の仕様（16文書）
 docs/getting-started.md  動かし方
 docs/commands.md         コマンドと引数の一覧
 docs/testing.md          実機テストの手順
-packages/core/      中核（設定・API接続・診断）
+packages/core/      中核（設定・API接続・道具・保存・診断）
+packages/embed/     内蔵の埋め込み（記憶の索引用）
 apps/cli/           CLI
-tools/              模擬LLMサーバ（開発用）
+apps/server/        ハーネスAPI
+apps/desktop/       デスクトップアプリ（Electron）
+tools/              配布物づくり（dist.mjs）・模擬LLMサーバ（開発用）
+.github/workflows/  インストーラを作る手順（手動で動かす）
 PROJECT-CONTEXT.md  このプロジェクト固有の事実
 AGENTS.md           AIエージェント向けの開発ルールの入口
 context/            開発ルールの実体
@@ -79,3 +132,4 @@ Apache License 2.0。全文は [LICENSE](LICENSE)、表示事項は [NOTICE](NOT
 
 デスクトップアプリに同梱している書体 Noto Sans JP は、Apache License ではなく
 SIL Open Font License 1.1 のまま配っています。その全文も [LICENSE](LICENSE) の末尾に入れてあります。
+インストーラには、同梱した部品のライセンス表示（`THIRD-PARTY-NOTICES.txt`）も入っています。
