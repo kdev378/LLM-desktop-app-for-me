@@ -798,3 +798,11 @@ test('指示ファイルの上限はバイトで数える（日本語でも 32KB
   assert.ok(total > 30 * 1024, '上限近くまでは入れる');
   assert.equal(sliceBytes('あいう', 4), 'あ', '文字の途中で切らない');
 });
+
+test('思考だけで上限に達したら、上限を広げて1度だけやり直す（それで呼べれば判定できる）', async () => {
+  const { probeEndpoint } = await import('../dist/index.js');
+  // 1024 では考え終わらず、4096 なら道具を呼ぶモデル
+  const r = await probeEndpoint(thinkingProvider(2000), 'ep');
+  assert.equal(r.tools, 'native');
+  assert.match(r.notes.join('\n'), /上限を 4096 トークンに広げて1度だけやり直しました/);
+});

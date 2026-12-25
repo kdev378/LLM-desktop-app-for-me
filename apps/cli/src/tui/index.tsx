@@ -5,6 +5,7 @@ import {
   createProvider,
   reasoningReplaySaver,
   describeProjectContext,
+  windowTokensFor,
 } from '@akari/core';
 import {
   createContext,
@@ -143,7 +144,7 @@ export async function interactiveCommand(opts: InteractiveOptions): Promise<void
   const projectContext = await loadProjectContext(
     ctx,
     conversation.source?.header ?? { projectId: null },
-    { announce: false },
+    { announce: false, windowTokens: windowTokensFor(ctx.config, endpoint.id, model) },
   );
   if (projectContext) startupNotes.push(describeProjectContext(projectContext));
 

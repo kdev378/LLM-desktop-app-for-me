@@ -239,3 +239,30 @@ test('プロジェクト: ゴミ箱へ移すと会話も一緒に移り、戻す
   assert.equal((await conversations.list({ projectId: p.id })).items.length, 2);
   assert.equal((await projects.listTrash()).length, 0);
 });
+
+test('資料は文脈長に合わせて絞る: 小さいモデルでは収まらない資料を外し、理由を見せる', async () => {
+  const { fitProjectContext } = await import('../dist/index.js');
+  const file = (name: string, n: number) => ({
+    name,
+    text: 'x'.repeat(n),
+    bytes: n,
+    truncated: false,
+  });
+  const ctx = {
+    project: { id: 'p', name: 'P' },
+    instructions: '',
+    files: [file('small.md', 2000), file('big.md', 40_000), file('tiny.md', 100)],
+    excluded: [],
+    totalBytes: 42_100,
+  } as unknown as Parameters<typeof fitProjectContext>[0];
+  const fitted = fitProjectContext(ctx, 8192);
+  assert.deepEqual(
+    fitted.files.map((f) => f.name),
+    ['small.md', 'tiny.md'],
+  );
+  assert.equal(fitted.excluded.length, 1);
+  assert.match(fitted.excluded[0]!.reason, /8,192 トークン）の約25%に収まらない/);
+  assert.equal(fitted.totalBytes, 2100);
+  assert.match(describeProjectContext(fitted), /big\.md/, '外したものを1行に出す');
+  assert.equal(fitProjectContext(ctx, null), ctx, '文脈長が分からなければそのまま');
+});

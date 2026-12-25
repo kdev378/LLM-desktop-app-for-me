@@ -14,6 +14,8 @@ import type {
  * 判定はモデルごとに1回だけで結果を覚えるので、長めにしても毎回の負担にはならない。
  */
 const PROBE_MAX_TOKENS = 1024;
+/** 思考だけで上限を使い切ったときに、1度だけやり直す上限（2026-12-25）。 */
+const PROBE_RETRY_MAX_TOKENS = 4096;
 
 /**
  * 接続先の実力を調べる。仕様: docs/spec/02-provider.md
@@ -125,48 +127,71 @@ export async function probeEndpoint(
   let textLength = 0;
   let error: ProviderError | undefined;
   let rejectedTools = false;
+  let maxTokens = PROBE_MAX_TOKENS;
 
-  try {
-    for await (const ev of provider.chat(
-      {
-        model: testedModel,
-        messages: [
-          {
-            role: 'system',
-            content: 'あなたはツールを使う助手です。必要なら必ずツールを呼びます。',
-          },
-          { role: 'user', content: 'akari_probe_number を呼んで、その結果を教えてください。' },
-        ],
-        tools: [PROBE_TOOL],
-        maxTokens: PROBE_MAX_TOKENS,
-        // 温度は送らない（0 を断る推論モデルの API がある）。思考は切るよう頼む
-        // （理解しないサーバでは、送り直しのときに外れる）
-        reasoning: 'off',
-      },
-      signal,
-    )) {
-      if (ev.type === 'tool-call') sawToolCall = true;
-      else if (ev.type === 'text-delta') {
-        sawText = true;
-        textLength += ev.text.length;
-      } else if (ev.type === 'reasoning-delta') {
-        reasoningLength += ev.text.length;
-      } else if (ev.type === 'finish') {
-        finishReason = ev.reason;
-        if (ev.usage) {
-          usageReported = true;
-          usage = ev.usage;
+  for (let attempt = 0; ; attempt++) {
+    sawToolCall = false;
+    sawText = false;
+    reasoningLength = 0;
+    textLength = 0;
+    finishReason = undefined;
+    try {
+      for await (const ev of provider.chat(
+        {
+          model: testedModel,
+          messages: [
+            {
+              role: 'system',
+              content: 'あなたはツールを使う助手です。必要なら必ずツールを呼びます。',
+            },
+            { role: 'user', content: 'akari_probe_number を呼んで、その結果を教えてください。' },
+          ],
+          tools: [PROBE_TOOL],
+          maxTokens,
+          // 温度は送らない（0 を断る推論モデルの API がある）。思考は切るよう頼む
+          // （理解しないサーバでは、送り直しのときに外れる）
+          reasoning: 'off',
+        },
+        signal,
+      )) {
+        if (ev.type === 'tool-call') sawToolCall = true;
+        else if (ev.type === 'text-delta') {
+          sawText = true;
+          textLength += ev.text.length;
+        } else if (ev.type === 'reasoning-delta') {
+          reasoningLength += ev.text.length;
+        } else if (ev.type === 'finish') {
+          finishReason = ev.reason;
+          if (ev.usage) {
+            usageReported = true;
+            usage = ev.usage;
+          }
+        } else if (ev.type === 'error') {
+          error = ev.error;
+          if (
+            ev.error.kind === 'bad_request' &&
+            /tool|function/i.test(ev.error.bodyExcerpt ?? '')
+          ) {
+            rejectedTools = true;
+          }
+          break;
         }
-      } else if (ev.type === 'error') {
-        error = ev.error;
-        if (ev.error.kind === 'bad_request' && /tool|function/i.test(ev.error.bodyExcerpt ?? '')) {
-          rejectedTools = true;
-        }
-        break;
       }
+    } catch (err) {
+      error = getProviderError(err) ?? undefined;
     }
-  } catch (err) {
-    error = getProviderError(err) ?? undefined;
+    // 思考だけで上限を使い切ったら、上限を広げて1度だけやり直す。
+    // 判定できないまま「両対応」に決めて覚えると、そのモデルではずっと両対応になるため（2026-12-25）
+    const thinkingRanOut =
+      !sawToolCall && !sawText && !error && reasoningLength > 0 && finishReason === 'length';
+    if (attempt === 0 && thinkingRanOut) {
+      notes.push(
+        `ツール判定: 思考だけで上限（${maxTokens}トークン）に達したため、上限を ${PROBE_RETRY_MAX_TOKENS} トークンに広げて1度だけやり直しました。`,
+      );
+      maxTokens = PROBE_RETRY_MAX_TOKENS;
+      continue;
+    }
+    break;
   }
 
   let tools: EndpointProbeResult['tools'];
@@ -195,7 +220,7 @@ export async function probeEndpoint(
   } else if (reasoningLength > 0) {
     tools = 'none';
     notes.push(
-      `ツール判定: モデルが考えている途中で${finishReason === 'length' ? `上限（${PROBE_MAX_TOKENS}トークン）に達し、` : ''}` +
+      `ツール判定: モデルが考えている途中で${finishReason === 'length' ? `上限（${maxTokens}トークン）に達し、` : ''}` +
         `ツールも本文も出しませんでした（思考 ${reasoningLength}文字）。判定できていません。`,
     );
     notes.push('  → 実行時は両対応（関数呼び出しと本文ブロックの両方）で試します。');

@@ -139,7 +139,7 @@ test('送る本文にはテキストの添付の中身を埋め込み、画像�
   assert.equal(msg!.role, 'user');
   assert.equal(
     msg!.content,
-    '質問\n\n<<<添付ファイル: memo.txt>>>\n中身です\n<<<ここまで: memo.txt>>>\n\n[画像: a.png]',
+    '質問\n\n<<<添付ファイル: memo.txt>>>\n中身です\n<<<ここまで: memo.txt>>>\n（「memo.txt」は添付した時点の中身です。その後に変わっていることがあります）\n\n[画像: a.png]',
   );
   assert.deepEqual(msg!.images, [{ mimeType: 'image/png', dataRef: img.dataRef, name: 'a.png' }]);
 });
@@ -270,4 +270,30 @@ test('上限は設定（attachments）で変えられる。範囲外の値は設
   ]) {
     assert.equal(configSchema.safeParse({ attachments: bad }).success, false, JSON.stringify(bad));
   }
+});
+
+test('添付は文脈の約25%まで: 付けた順に充て、収まらない分は先頭だけ・中身なしにする。添付した時点の写しと書く', async () => {
+  const { renderFilesForModel, fileBudgetChars } = await import('../dist/index.js');
+  const part = (name: string, n: number) => ({
+    type: 'file' as const,
+    name,
+    mimeType: 'text/plain',
+    dataRef: `x/${name}`,
+    bytes: n,
+    textExcerpt: 'あ'.repeat(n),
+    truncated: false,
+  });
+  const budget = fileBudgetChars(8192)!;
+  assert.equal(budget, Math.floor(8192 * 0.25 * 2.2));
+  const [a, b, c] = renderFilesForModel(
+    [part('a.txt', 1000), part('b.txt', 10_000), part('c.txt', 10)],
+    budget,
+  );
+  assert.match(a!, /添付した時点の中身です/);
+  assert.doesNotMatch(a!, /省きました/, '収まるものはそのまま');
+  assert.match(b!, /文脈に収まるよう、先頭の .* だけ送っています/);
+  assert.ok(b!.length < 10_000);
+  assert.match(c!, /\[添付: c\.txt（文脈に収まらないため、中身は送っていません）\]/);
+  // 文脈長が分からなければ絞らない
+  assert.doesNotMatch(renderFilesForModel([part('b.txt', 10_000)], null)[0]!, /省きました/);
 });

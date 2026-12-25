@@ -6,6 +6,7 @@ import {
   resolveImages,
   toTranscript,
   tildify,
+  windowTokensFor,
   type ChatMessage,
   type TranscriptEntry,
   type Conversation,
@@ -119,15 +120,18 @@ export async function chooseConversation(
     for (const p of source.problems) note(p.message);
   }
 
+  // 添付は送る先のモデルの文脈の一定割合までに絞る（06-work-and-code.md）
+  const { endpointId, model } = init.settings;
+  const windowTokens = endpointId && model ? windowTokensFor(ctx.config, endpointId, model) : null;
   // 画像の実体は送る前に読む。読めない接続先なら、送らなかったと本文に書く（04-chat.md「添付」）
   const history = source
     ? await resolveImages(
-        toApiMessages(source.thread(), { dropFailedTurns: init.kind === 'chat' }),
+        toApiMessages(source.thread(), { dropFailedTurns: init.kind === 'chat', windowTokens }),
         { vision, read: (ref) => source.readAttachment(ref) },
       )
     : [];
   const target = !save ? null : (source ?? (await store.create(init)));
-  const transcript = source ? toTranscript(source.thread()) : [];
+  const transcript = source ? toTranscript(source.thread(), { windowTokens }) : [];
   return { target, history, transcript, continued: source !== null, source };
 }
 

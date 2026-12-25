@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ulid, shortId } from '../util/ids.js';
-import { renderFileForModel, type FilePart } from '../store/attachments.js';
+import { fileBudgetChars, renderFilesForModel, type FilePart } from '../store/attachments.js';
 import { withoutImages } from '../store/replay.js';
 import { ChangeJournal, type UndoResult } from './journal.js';
 import { Workspace } from '../tools/workspace.js';
@@ -1418,7 +1418,10 @@ export class Session {
   ): AsyncGenerator<RunEvent, void, void> {
     const id = ulid();
     // 送る文は、保存から組み立てる場合（store の apiTextOf）と同じ形にする
-    const sent = [text, ...attachments.map(renderFileForModel)]
+    const sent = [
+      text,
+      ...renderFilesForModel(attachments, fileBudgetChars(this.opts.context?.windowTokens)),
+    ]
       .filter((t) => t !== '')
       .join('\n\n');
     this.entries.push({ id, role: 'user', text: sent, ...(source ? { source } : {}) });

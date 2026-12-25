@@ -10,6 +10,8 @@ import {
   ATTACHMENT_LIMITS,
   classifyAttachment,
   cleanAttachmentName,
+  fileBudgetChars,
+  FILE_WINDOW_SHARE,
   formatBytes,
   type AttachmentLimits,
 } from './attachments.js';
@@ -560,6 +562,35 @@ export async function projectOfConversation(
     notice:
       'この会話のプロジェクトが見つからない（ゴミ箱にある等）ため、プロジェクトの指示と資料なしで続けます。',
   };
+}
+
+/**
+ * 資料を文脈長に合わせて絞る（2026-12-25、06-work-and-code.md）。付けた順に、文脈の一定割合に収まる分だけ残す。
+ * 外したものは excluded に理由を足す（利用者に見せる）。文脈長が分からなければそのまま。
+ */
+export function fitProjectContext(
+  ctx: ProjectContext,
+  windowTokens: number | null | undefined,
+): ProjectContext {
+  const budget = fileBudgetChars(windowTokens);
+  if (budget === null) return ctx;
+  const files: ProjectContext['files'] = [];
+  const excluded = [...ctx.excluded];
+  let chars = 0;
+  let total = 0;
+  for (const f of ctx.files) {
+    if (chars + f.text.length > budget) {
+      excluded.push({
+        name: f.name,
+        reason: `モデルの文脈（${windowTokens!.toLocaleString()} トークン）の約${Math.round(FILE_WINDOW_SHARE * 100)}%に収まらないため外しました`,
+      });
+      continue;
+    }
+    chars += f.text.length;
+    total += f.bytes;
+    files.push(f);
+  }
+  return { ...ctx, files, excluded, totalBytes: total };
 }
 
 /** 資料を、システムプロンプトに入れる形に書き出す。 */

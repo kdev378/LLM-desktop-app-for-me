@@ -36,6 +36,7 @@ import {
   type StoredMessage,
   type ToolPreview,
   renderProjectFiles,
+  fitProjectContext,
 } from '@akari/core';
 import { contextView, endpointForSend, projectForSend, type ProjectSend } from './projects.js';
 import { projectNames } from './chat.js';
@@ -484,25 +485,27 @@ export class WorkService {
       }
       const compaction = conv.latestCompaction();
       const reasoning = config.generation.reasoning;
+      const window = windowTokensFor(config, endpoint.id, model);
       session = Session.create({
         provider,
         model,
         workspace,
         root: this.root,
-        transcript: toTranscript(conv.thread()),
+        transcript: toTranscript(conv.thread(), { windowTokens: window }),
         ...(compaction ? { compaction } : {}),
         recorder: conv.recorder({ model, endpointId: endpoint.id }),
         conversationId: conv.id,
         context: {
           settings: config.context,
-          windowTokens: windowTokensFor(config, endpoint.id, model),
+          windowTokens: window,
           endpointId: endpoint.id,
         },
         permissionMode: permission,
         ...(project
           ? {
               projectInstructions: project.context.instructions,
-              projectFiles: renderProjectFiles(project.context),
+              // 資料は文脈長に合わせて絞る（06-work-and-code.md）
+              projectFiles: renderProjectFiles(fitProjectContext(project.context, window)),
             }
           : {}),
         toolNames,

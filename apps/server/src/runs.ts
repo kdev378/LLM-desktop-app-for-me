@@ -35,6 +35,7 @@ import {
   attachmentLimits,
   projectOfConversation,
   renderProjectFiles,
+  fitProjectContext,
 } from '@akari/core';
 import { ApiError } from './http.js';
 import {
@@ -451,8 +452,13 @@ export class RunManager {
       const projects = new ProjectStore(this.opts.root);
       const owner = await projectOfConversation(projects, conversation.header);
       if (owner.notice) this.emit(runId, { type: 'notice', level: 'warn', message: owner.notice });
+      const windowTokens = windowTokensFor(fresh, endpoint.id, model);
+      // 資料と添付は、送る先のモデルの文脈の一定割合までに絞る（06-work-and-code.md）
       const projectContext = owner.project
-        ? await projects.context(owner.project, attachmentLimits(fresh.attachments))
+        ? fitProjectContext(
+            await projects.context(owner.project, attachmentLimits(fresh.attachments)),
+            windowTokens,
+          )
         : null;
       session = Session.create({
         provider,
@@ -460,13 +466,13 @@ export class RunManager {
         workspace,
         root: this.opts.root,
         runId,
-        transcript: toTranscript(conversation.thread()),
+        transcript: toTranscript(conversation.thread(), { windowTokens }),
         ...(compaction ? { compaction } : {}),
         recorder: conversation.recorder({ model, endpointId: endpoint.id }),
         conversationId: conversation.id,
         context: {
           settings: fresh.context,
-          windowTokens: windowTokensFor(fresh, endpoint.id, model),
+          windowTokens,
           endpointId: endpoint.id,
         },
         permissionMode: record.permissionMode,

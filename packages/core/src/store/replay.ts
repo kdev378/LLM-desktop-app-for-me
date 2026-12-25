@@ -1,17 +1,22 @@
 import { buildApiMessages, type TranscriptEntry } from '../agent/transcript.js';
 import type { ChatMessage } from '../provider/types.js';
-import { imageMarker } from './attachments.js';
+import { fileBudgetChars, imageMarker } from './attachments.js';
 import { apiTextOf, imagesOf, type StoredMessage } from './conversations.js';
 
 /**
  * 保存したメッセージを、実行エンジンが持つ生の記録の形へ移す。
  * 組み立ての規則は buildApiMessages（agent/transcript.ts）に一本化してある。
  */
-export function toTranscript(thread: StoredMessage[]): TranscriptEntry[] {
+export function toTranscript(
+  thread: StoredMessage[],
+  opts: { windowTokens?: number | null } = {},
+): TranscriptEntry[] {
+  // 添付は1つの発言で文脈の一定割合まで（文脈長が分からなければ絞らない。06-work-and-code.md）
+  const budget = fileBudgetChars(opts.windowTokens);
   return thread.map((m) => ({
     id: m.id,
     role: m.role,
-    text: apiTextOf(m.content),
+    text: apiTextOf(m.content, budget),
     ...(m.role === 'user' && imagesOf(m.content).length > 0 ? { images: imagesOf(m.content) } : {}),
     ...(m.reasoning ? { reasoning: m.reasoning } : {}),
     ...(m.toolCalls && m.toolCalls.length > 0 ? { toolCalls: m.toolCalls } : {}),
@@ -27,9 +32,9 @@ export function toTranscript(thread: StoredMessage[]): TranscriptEntry[] {
 /** 保存した道筋から、モデルへ送るメッセージを組み立てる（システムプロンプトは含めない）。 */
 export function toApiMessages(
   thread: StoredMessage[],
-  opts: { dropFailedTurns?: boolean } = {},
+  opts: { dropFailedTurns?: boolean; windowTokens?: number | null } = {},
 ): ChatMessage[] {
-  return buildApiMessages(toTranscript(thread), opts);
+  return buildApiMessages(toTranscript(thread, { windowTokens: opts.windowTokens ?? null }), opts);
 }
 
 /**

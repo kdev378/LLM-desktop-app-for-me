@@ -14,7 +14,7 @@ import {
   cleanAttachmentPath,
   imageMarker,
   isSafeDataRef,
-  renderFileForModel,
+  renderFilesForModel,
   type AttachmentLimits,
   type FilePart,
   type ImagePart,
@@ -200,13 +200,19 @@ export function textOf(content: ContentPart[]): string {
 }
 
 /** モデルへ送る本文。テキスト系の添付は中身を埋め込み、画像は印を置く（実体は別に渡す）。 */
-export function apiTextOf(content: ContentPart[]): string {
+export function apiTextOf(content: ContentPart[], fileBudget: number | null = null): string {
   const text = content
     .filter((p) => p.type === 'text')
     .map((p) => (p as { text: string }).text)
     .join('');
+  // テキスト系の添付は、合わせて文脈の一定割合までにする（fileBudget は文字数。null なら絞らない）
+  const files = content.filter(
+    (p): p is FilePart => p.type === 'file' && typeof p.textExcerpt === 'string',
+  );
+  const rendered = renderFilesForModel(files, fileBudget);
+  let next = 0;
   const blocks = content.flatMap((p) => {
-    if (p.type === 'file' && typeof p.textExcerpt === 'string') return [renderFileForModel(p)];
+    if (p.type === 'file' && typeof p.textExcerpt === 'string') return [rendered[next++]!];
     if (p.type === 'image') return [imageMarker(partName(p))];
     if (p.type === 'file') return [`[添付: ${partName(p)}]`];
     return [];

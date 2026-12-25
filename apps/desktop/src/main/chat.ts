@@ -2,6 +2,7 @@ import {
   ConversationStore,
   ProjectStore,
   chatSystemPrompt,
+  fitProjectContext,
   chatTurn,
   estimateTokens,
   windowTokensFor,
@@ -86,6 +87,8 @@ type Prepared = {
   provider: ReturnType<typeof createProvider>;
   model: string;
   generation: { temperature: number; maxTokens: number | null; reasoning: string };
+  /** 送る先のモデルの文脈長。添付と資料をこの一定割合までに絞る。分からなければ null。 */
+  window: number | null;
   /** 送るシステムプロンプト（プロジェクトの指示と資料 → 会話の指示）。 */
   system: string | undefined;
   /** 入っているプロジェクトが見つからないときの知らせ（無しで続ける）。 */
@@ -205,11 +208,14 @@ export class ChatService {
   private async fullView(conv: Conversation): Promise<ConversationView> {
     const { config } = await loadConfig(this.root);
     const project = await projectForSend(this.root, config, conv.header);
+    const window = await this.contextWindow(conv);
+    // 資料は文脈長に合わせて絞る。外したものは入力欄の上の表示に出る
+    const materials = project.send ? fitProjectContext(project.send.context, window) : null;
     return this.view(
       conv,
-      await this.contextWindow(conv),
-      chatSystemPrompt(project.send?.context ?? null, conv.header.settings.systemPrompt),
-      project.send ? contextView(project.send.context) : null,
+      window,
+      chatSystemPrompt(materials, conv.header.settings.systemPrompt),
+      materials ? contextView(materials) : null,
     );
   }
 
@@ -278,7 +284,7 @@ export class ChatService {
     return this.startRun(p, {
       userText: text,
       initialText: '',
-      messages: [...this.history(conv, leaf, p.system), { role: 'user', content: text }],
+      messages: [...this.history(conv, leaf, p.system, p.window), { role: 'user', content: text }],
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id }),
       recordUser: true,
       viewLeaf: leaf,
@@ -332,7 +338,7 @@ export class ChatService {
     return this.startRun(p, {
       userText: '',
       initialText: '',
-      messages: this.history(conv, user.id, p.system),
+      messages: this.history(conv, user.id, p.system, p.window),
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: user.id }),
       recordUser: false,
       viewLeaf: user.id,
@@ -403,7 +409,10 @@ export class ChatService {
     return this.startRun(p, {
       userText: text,
       initialText: '',
-      messages: [...this.history(conv, parent, p.system), { role: 'user', content: text }],
+      messages: [
+        ...this.history(conv, parent, p.system, p.window),
+        { role: 'user', content: text },
+      ],
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: parent }),
       recordUser: true,
       viewLeaf: parent,
@@ -425,7 +434,7 @@ export class ChatService {
     return this.startRun(p, {
       userText: '',
       initialText: '',
-      messages: this.history(conv, question.id, p.system),
+      messages: this.history(conv, question.id, p.system, p.window),
       recorder: conv.recorder({ model: p.model, endpointId: p.endpoint.id, parentId: question.id }),
       recordUser: false,
       viewLeaf: question.id,
@@ -447,7 +456,7 @@ export class ChatService {
       userText: '',
       initialText: baseText,
       // 途中までの応答を末尾にそのまま渡し、続きを書かせる
-      messages: this.history(conv, target.id, p.system),
+      messages: this.history(conv, target.id, p.system, p.window),
       recorder: conv.continuationRecorder(target.id, {
         model: p.model,
         endpointId: p.endpoint.id,
@@ -557,6 +566,7 @@ export class ChatService {
       onReasoningReplay: reasoningReplaySaver(endpoint.id, this.root, this.logger),
     });
     const model = projectModel ?? (await this.pickModel(endpoint, () => provider.listModels()));
+    const window = windowTokensFor(config, endpoint.id, model);
     const conv =
       existing ??
       (await this.store.create({
@@ -575,7 +585,11 @@ export class ChatService {
       provider,
       model,
       generation: config.generation,
-      system: chatSystemPrompt(project.send?.context ?? null, conv.header.settings.systemPrompt),
+      window,
+      system: chatSystemPrompt(
+        project.send ? fitProjectContext(project.send.context, window) : null,
+        conv.header.settings.systemPrompt,
+      ),
       ...(project.notice ? { notice: project.notice } : {}),
     };
   }
@@ -585,11 +599,15 @@ export class ChatService {
     conv: Conversation,
     leaf: string | null,
     system: string | undefined,
+    window: number | null = null,
   ): ChatMessage[] {
     const messages: ChatMessage[] = [];
     if (system) messages.push({ role: 'system', content: system });
+    // 添付は文脈の一定割合までに絞って送る（06-work-and-code.md）
     if (leaf !== null)
-      messages.push(...toApiMessages(conv.thread(leaf), { dropFailedTurns: true }));
+      messages.push(
+        ...toApiMessages(conv.thread(leaf), { dropFailedTurns: true, windowTokens: window }),
+      );
     return messages;
   }
 
@@ -831,13 +849,16 @@ export class ChatService {
     }
     if (k < 0) {
       return {
-        tokens: estimateTokens(this.history(conv, leaf, system)),
+        tokens: estimateTokens(this.history(conv, leaf, system, window)),
         estimated: true,
         contextTokens: window,
       };
     }
     const usage = thread[k]!.meta.usage!;
-    const rest = toApiMessages(thread.slice(k + 1), { dropFailedTurns: true });
+    const rest = toApiMessages(thread.slice(k + 1), {
+      dropFailedTurns: true,
+      windowTokens: window,
+    });
     return {
       tokens: usage.prompt + usage.completion + (rest.length > 0 ? estimateTokens(rest) : 0),
       estimated: rest.length > 0,

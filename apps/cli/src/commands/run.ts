@@ -145,7 +145,7 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
     ctx,
     conversation.source?.header ??
       conversation.target?.header ?? { projectId: project?.id ?? null },
-    { announce: !ctx.json && !ctx.quiet },
+    { announce: !ctx.json && !ctx.quiet, windowTokens },
   );
 
   // MCP（この実行の間だけつなぐ）・索引（変わったファイルだけ更新）・Web（有効なときだけ）。

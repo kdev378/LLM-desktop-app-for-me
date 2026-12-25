@@ -125,6 +125,8 @@ type EndpointCapabilities = {
 1. `GET /models` — 200 かつ `data[]` が配列。失敗した時点で `unreachable` として終わる。
 2. `POST /chat/completions` に、1個だけのツール定義と、それを使わざるを得ない短い質問を送る
    （例: ツール `get_number()` を渡し「get_number を呼んで結果を答えて」）。`max_tokens` は 1024。
+   思考だけで上限に達した（道具も本文も出ず `length`）ときは、**上限を 4096 に広げて1度だけやり直す**（2026-12-25、オーナー承認）。
+   それでも判定できなければ、これまでどおり「判定できず」（両対応）として覚える。毎回やり直すと、実行のたびに思考の分だけ待つことになるため。
    **温度は送らない**（`temperature: 0` を断る推論モデルの API がある）。思考は `reasoning: off` で切るよう頼む
    （理解しないサーバでは下の「受け付けないサーバへの対応」で外れる）。2026-12-22 変更。
    - `tool_calls` がストリームに現れる → `tools: "native"`, `streamsToolCalls: true`

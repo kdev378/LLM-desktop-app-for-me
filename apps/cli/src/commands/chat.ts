@@ -4,6 +4,7 @@ import {
   createProvider,
   reasoningReplaySaver,
   getProviderError,
+  windowTokensFor,
   type ChatMessage,
   type ConversationRecorder,
   type Provider,
@@ -88,13 +89,14 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
     await conversation.target.updateSettings({ systemPrompt: opts.system });
   }
   // 会話のプロジェクト。指示と資料は送るたびに今のものを読む（06-work-and-code.md「P8c」）
+  const windowTokens = windowTokensFor(ctx.config, endpoint.id, model);
   const projectIdOf = (choice: ConversationChoice) =>
     choice.source?.header.projectId ?? choice.target?.header.projectId ?? project?.id ?? null;
   let systemNow = chatSystemPrompt(
     await loadProjectContext(
       ctx,
       { projectId: projectIdOf(conversation) },
-      { announce: !ctx.json && !ctx.quiet },
+      { announce: !ctx.json && !ctx.quiet, windowTokens },
     ),
     system,
   );
@@ -102,7 +104,7 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
     const pid = projectIdOf(conversation);
     if (!pid) return;
     systemNow = chatSystemPrompt(
-      await loadProjectContext(ctx, { projectId: pid }, { announce: false }),
+      await loadProjectContext(ctx, { projectId: pid }, { announce: false, windowTokens }),
       system,
     );
     if (messages[0]?.role === 'system') messages.shift();

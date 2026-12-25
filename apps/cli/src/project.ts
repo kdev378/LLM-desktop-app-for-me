@@ -2,6 +2,7 @@ import {
   ProjectStore,
   attachmentLimits,
   describeProjectContext,
+  fitProjectContext,
   isAkariError,
   projectOfConversation,
   type ConversationHeader,
@@ -63,13 +64,17 @@ export function projectModel(
 export async function loadProjectContext(
   ctx: CliContext,
   header: Pick<ConversationHeader, 'projectId'>,
-  opts: { announce: boolean },
+  opts: { announce: boolean; windowTokens?: number | null },
 ): Promise<ProjectContext | null> {
   const store = new ProjectStore(ctx.root);
   const { project, notice } = await projectOfConversation(store, header);
   if (notice) note(notice);
   if (!project) return null;
-  const pc = await store.context(project, attachmentLimits(ctx.config.attachments));
+  // 資料は送る先のモデルの文脈の一定割合までに絞る。外したものは下の1行に出る
+  const pc = fitProjectContext(
+    await store.context(project, attachmentLimits(ctx.config.attachments)),
+    opts.windowTokens,
+  );
   if (opts.announce || pc.excluded.length > 0) note(describeProjectContext(pc));
   return pc;
 }
