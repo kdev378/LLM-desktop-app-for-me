@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLogger, createProvider, getProviderError } from '../dist/index.js';
+import { chatTurn, createLogger, createProvider, getProviderError } from '../dist/index.js';
 import { startFakeServer } from './fake-server.ts';
 
 function endpoint(url: string, over: Record<string, unknown> = {}) {
@@ -511,5 +511,136 @@ test('ログが trace のときだけ、送った本文と受け取った本文�
   await collect(createProvider(ep, { logger: infoLogger }).chat(req));
   assert.ok(!infoLines.join('\n').includes('秘密の'), 'debug 以下では本文を残さない');
   assert.ok(!infoLines.join('\n').includes('"hi"'));
+  await s.close();
+});
+
+// ---------------- 見直し Round 2（R1・R4・R5） ----------------
+
+test('名前を言わずに断る（Extra inputs are not permitted）サーバでも、chat_template_kwargs を外して送り直す', async () => {
+  const s = await startFakeServer({
+    kind: 'rejectParamWith',
+    param: 'chat_template_kwargs',
+    status: 422,
+    message: 'Extra inputs are not permitted',
+    then: { kind: 'text', chunks: ['通りました'] },
+  });
+  const events = await collect(createProvider(endpoint(s.url)).chat({ ...req, reasoning: 'off' }));
+  assert.equal(
+    events.find((e) => e.type === 'error'),
+    undefined,
+    '失敗で終わらない',
+  );
+  assert.ok(
+    events.some((e) => e.type === 'notice' && /chat_template_kwargs/.test(String(e.message))),
+  );
+  assert.equal(
+    (s.requests.at(-1)!.body as Record<string, unknown>).chat_template_kwargs,
+    undefined,
+  );
+  await s.close();
+});
+
+test('中身の名前（enable_thinking）だけで断られても、chat_template_kwargs を外す', async () => {
+  const s = await startFakeServer({
+    kind: 'rejectParamWith',
+    param: 'chat_template_kwargs',
+    status: 400,
+    message: 'Unknown field: enable_thinking',
+    then: { kind: 'text', chunks: ['通りました'] },
+  });
+  const events = await collect(createProvider(endpoint(s.url)).chat({ ...req, reasoning: 'off' }));
+  assert.equal(
+    events.find((e) => e.type === 'error'),
+    undefined,
+  );
+  const chats = s.requests.filter((r) => r.path.endsWith('/chat/completions'));
+  assert.equal(chats.length, 2, '1つ外して1回だけ送り直す');
+  await s.close();
+});
+
+test('[DONE] の後に接続が閉じなくても、待ち続けずに終わる', async () => {
+  const s = await startFakeServer({ kind: 'doneNoClose', chunks: ['おわり'] });
+  const started = Date.now();
+  const events = await collect(createProvider(endpoint(s.url, { timeoutMs: 60_000 })).chat(req));
+  assert.ok(Date.now() - started < 3000, `終わるまで ${Date.now() - started}ms`);
+  assert.equal(events.at(-1)!.type, 'finish');
+  assert.equal(
+    events
+      .filter((e) => e.type === 'text-delta')
+      .map((e) => e.text)
+      .join(''),
+    'おわり',
+  );
+  await s.close();
+});
+
+test('「履歴の思考も送る」を覚えていれば最初から付けて送り、求められたときは知らせる（覚えるため）', async () => {
+  const s = await startFakeServer({
+    kind: 'requireReasoningReplay',
+    then: { kind: 'text', chunks: ['ok'] },
+  });
+  const history = {
+    model: 'test-model',
+    messages: [
+      { role: 'user' as const, content: 'a' },
+      { role: 'assistant' as const, content: 'b', reasoning: '考え' },
+      { role: 'user' as const, content: 'c' },
+    ],
+  };
+  // 覚えていない: 1回断られてから付ける。そのとき知らせが来る
+  let told = 0;
+  const fresh = createProvider(endpoint(s.url), { onReasoningReplay: () => told++ });
+  assert.equal(fresh.replaysReasoning, false);
+  await collect(fresh.chat(history));
+  assert.equal(told, 1);
+  assert.equal(fresh.replaysReasoning, true);
+  // 覚えている（設定に入っている）: 最初の1回から付ける（断られない）
+  const before = s.requests.length;
+  const remembered = createProvider(
+    endpoint(s.url, {
+      capabilities: {
+        tools: 'auto',
+        vision: 'auto',
+        usageReported: false,
+        streamsToolCalls: false,
+        probedAt: null,
+        probedModel: null,
+        replayReasoning: true,
+      },
+    }),
+    { onReasoningReplay: () => told++ },
+  );
+  const events = await collect(remembered.chat(history));
+  assert.equal(
+    events.find((e) => e.type === 'notice'),
+    undefined,
+    '送り直しの知らせが出ない',
+  );
+  assert.equal(s.requests.length - before, 1, '1回で通る');
+  assert.equal(told, 1, 'もう知らせない');
+  await s.close();
+});
+
+test('会話を続けて送るとき、前の応答の思考も履歴に残る（履歴の思考を求める接続先で、空の思考を送らない）', async () => {
+  const s = await startFakeServer({
+    kind: 'requireReasoningReplay',
+    then: { kind: 'text', chunks: ['ok'] },
+  });
+  // 1回目の応答は思考つき（<think> で届く）
+  s.setBehavior({ kind: 'text', chunks: ['<think>前の考え</think>答え1'] });
+  const p = createProvider(endpoint(s.url));
+  const messages: Parameters<typeof chatTurn>[2] = [{ role: 'user', content: 'a' }];
+  for await (const _ of chatTurn(p, 'test-model', messages, { temperature: 0, maxTokens: null })) {
+    // 流すだけ
+  }
+  assert.equal(messages.at(-1)!.reasoning, '前の考え', '思考を落とさない');
+  // 2回目: 履歴の思考を求める接続先。1回目の思考がそのまま送られる
+  s.setBehavior({ kind: 'requireReasoningReplay', then: { kind: 'text', chunks: ['答え2'] } });
+  messages.push({ role: 'user', content: 'b' });
+  for await (const _ of chatTurn(p, 'test-model', messages, { temperature: 0, maxTokens: null })) {
+    // 流すだけ
+  }
+  const sent = (s.requests.at(-1)!.body as { messages: Array<Record<string, unknown>> }).messages;
+  assert.equal(sent.find((m) => m.role === 'assistant')!.reasoning_content, '前の考え');
   await s.close();
 });

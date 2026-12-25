@@ -43,6 +43,38 @@ const OPTIONAL_PARAMS = [
   'chat_template_kwargs',
 ] as const satisfies readonly OptionalParam[];
 
+/** 本文に名前が出なくても、その任意パラメータを指していると読める言葉。 */
+const PARAM_ALIASES: Partial<Record<OptionalParam, RegExp>> = {
+  // chat_template_kwargs の中身の名前だけを返すサーバがある（"Unknown field: enable_thinking"）
+  chat_template_kwargs: /enable_thinking/i,
+};
+
+/** 「知らない項目がある」とだけ言う断り方（どの項目かは言わない）。 */
+const UNKNOWN_FIELD =
+  /unrecogni[sz]ed|unknown (field|param|argument|key|propert)|extra (inputs?|fields?)|additional ?properties|not permitted|unsupported (param|field|argument|propert)/i;
+
+/** 名前を言わずに断られたときに落とす順（効き目の大きい・標準外のものから）。 */
+const GENERIC_DROP_ORDER: readonly OptionalParam[] = [
+  'chat_template_kwargs',
+  'reasoning_effort',
+  'stream_options',
+];
+
+/** 400/422 の本文から、断られた任意パラメータを1つ選ぶ。送っていないもの・落としたものは選ばない。 */
+function rejectedParam(
+  text: string,
+  body: Record<string, unknown>,
+  dropped: ReadonlySet<OptionalParam>,
+  opts: { generic: boolean },
+): OptionalParam | undefined {
+  const live = (name: OptionalParam) => !dropped.has(name) && name in body;
+  const named = OPTIONAL_PARAMS.find(
+    (name) => live(name) && (new RegExp(name, 'i').test(text) || PARAM_ALIASES[name]?.test(text)),
+  );
+  if (named || !opts.generic || !UNKNOWN_FIELD.test(text)) return named;
+  return GENERIC_DROP_ORDER.find(live);
+}
+
 /** 400/422 の本文が「履歴の応答に思考を付けて」と言っているか。 */
 function asksForReasoningReplay(body: string): boolean {
   return (
@@ -62,6 +94,11 @@ export type ProviderOptions = {
   fetchImpl?: typeof fetch;
   /** モデル一覧の取得の上限。既定は30秒。テストで短くするための口。 */
   listTimeoutMs?: number;
+  /**
+   * 接続先が「履歴の思考も送って」と求めた（以後は送る）ときに呼ぶ。覚えておくため（reasoningReplaySaver）。
+   * 覚えた値は次から endpoint.capabilities.replayReasoning で渡ってくる。
+   */
+  onReasoningReplay?: () => void;
 };
 
 export function createProvider(endpoint: ResolvedEndpoint, opts: ProviderOptions = {}): Provider {
@@ -77,7 +114,8 @@ class OpenAiCompatibleProvider implements Provider {
   /** この接続先が理解しなかった任意パラメータ。 */
   private readonly dropped = new Set<OptionalParam>();
   /** この接続先が、履歴の応答に思考を付けるよう求めた。 */
-  private replayReasoning = false;
+  private replayReasoning: boolean;
+  private readonly onReasoningReplay?: () => void;
 
   constructor(endpoint: ResolvedEndpoint, opts: ProviderOptions) {
     this.listTimeoutMs = opts.listTimeoutMs ?? LIST_TIMEOUT_MS;
@@ -85,6 +123,13 @@ class OpenAiCompatibleProvider implements Provider {
     this.endpointId = endpoint.id;
     this.log = opts.logger;
     this.doFetch = opts.fetchImpl ?? globalThis.fetch;
+    this.replayReasoning = endpoint.capabilities?.replayReasoning === true;
+    this.onReasoningReplay = opts.onReasoningReplay;
+  }
+
+  /** 履歴の応答に思考も載せて送っているか。見積もりに思考の分を数えるため（16-context.md）。 */
+  get replaysReasoning(): boolean {
+    return this.replayReasoning;
   }
 
   private headers(): Record<string, string> {
@@ -283,12 +328,10 @@ class OpenAiCompatibleProvider implements Provider {
         const text = await res.text().catch(() => '');
         // 理解されなかった任意パラメータを1つ落として送り直す。
         // 送っていないものは落とせない（無限に回らない）。
-        const reject =
-          res.status === 400 || res.status === 422
-            ? OPTIONAL_PARAMS.find(
-                (name) => !dropped.has(name) && name in body && new RegExp(name, 'i').test(text),
-              )
-            : undefined;
+        const rejectable = res.status === 400 || res.status === 422;
+        let reject = rejectable
+          ? rejectedParam(text, body, dropped, { generic: false })
+          : undefined;
         // 履歴の応答に思考を付けるよう求められた（IFM の K2: "Add a supported thinking field to each
         // assistant message in the multi-turn conversation history"）。以後この接続先では載せる
         if (
@@ -299,6 +342,7 @@ class OpenAiCompatibleProvider implements Provider {
           req.messages.some((m) => m.role === 'assistant')
         ) {
           this.replayReasoning = true;
+          this.onReasoningReplay?.();
           this.log?.warn('provider.reasoningReplayRequested', {
             endpointId: this.endpointId,
             status: res.status,
@@ -310,6 +354,9 @@ class OpenAiCompatibleProvider implements Provider {
           };
           continue;
         }
+        // 名前を言わずに「知らない項目がある」とだけ断るサーバ（"Extra inputs are not permitted" など）。
+        // 送った任意パラメータを、効き目の大きいものから1つずつ落として試す（落とすたびに知らせる）
+        if (!reject && rejectable) reject = rejectedParam(text, body, dropped, { generic: true });
         if (reject) {
           this.log?.warn('provider.optionalParamRejected', {
             endpointId: this.endpointId,
@@ -381,6 +428,8 @@ class OpenAiCompatibleProvider implements Provider {
     let firstBytes = '';
 
     const reader = res.body.getReader();
+    // [DONE] を受け取ったら、接続が閉じるのを待たずに終える（閉じないサーバ・中継で待ち続けないように）
+    let sawDone = false;
     try {
       for (;;) {
         let chunk: Awaited<ReturnType<typeof reader.read>>;
@@ -400,6 +449,7 @@ class OpenAiCompatibleProvider implements Provider {
           sawAnyEvent = true;
           if (ev.data === '[DONE]') {
             timer.clear();
+            sawDone = true;
             break;
           }
           let payload: OpenAiChunk;
@@ -449,9 +499,12 @@ class OpenAiCompatibleProvider implements Provider {
           }
           if (choice.finish_reason) finishReason = normalizeFinish(choice.finish_reason);
         }
+        if (sawDone) break;
       }
     } finally {
       timer.clear();
+      // 読み残しがあれば捨てて接続を閉じる（[DONE] の後に閉じないサーバでも、接続を残さない）
+      if (sawDone) await reader.cancel().catch(() => undefined);
       reader.releaseLock?.();
     }
 

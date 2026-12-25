@@ -51,6 +51,7 @@ export {
   isExternalUrl,
   endpointKeyRef,
   withProbeResult,
+  reasoningReplaySaver,
   type ProbeSaveOptions,
   type ResolvedEndpoint,
   type AddEndpointInput,
@@ -348,6 +349,7 @@ export {
 } from './context/digest.js';
 export {
   estimateTokens,
+  IMAGE_TOKENS,
   compactThreshold,
   selectForCompaction,
   splitUnits,

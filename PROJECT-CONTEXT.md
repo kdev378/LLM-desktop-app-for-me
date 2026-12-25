@@ -219,6 +219,10 @@
 | 2026-12-25 | P9: 配布は electron-builder。3OS は GitHub Actions を手で動かして成果物に残す（Releases には出さない）。部品は `pnpm deploy` で集め、asar は使わない。CLI はアプリに同梱し、アプリの Node（`ELECTRON_RUN_AS_NODE`）で動かす。設定の「ターミナル」でつなぐ（macOS `/usr/local/bin`、Linux `~/.local/bin`、Windows はユーザーの PATH。AppImage は対象外）。アイコンはガスコンロの上の鍋と青い火。onnxruntime-web は Node 用の約15MB だけ残す | オーナー回答（Actions・CLI 同梱・アイコン）。asar に詰めると CLI と埋め込みの係をアプリの Node で動かせない。Intel の Mac には onnxruntime-node の部品が無く、WebAssembly が唯一の動く手段 | 作り方は tools/dist.mjs と workflow だけ。保存の形・既存の挙動は変えていない |
 | 2026-12-25 | P9: ログの水準を設定画面で切り替える（info / debug / trace。trace は確かめてから）。trace は送った本文と受け取った本文を残す。診断の書き出しには trace の行を入れず、ハーネスAPI のトークンも伏せる。ゴミ箱とバックアップの期限切れを起動時に消す | trace は 09-security.md で本文を残すと決めていたが、実際には何も残していなかった。診断に本文とトークンが入りうる穴を試験で見つけて塞いだ | 水準は設定ファイルの値なので戻せる |
 | 2026-12-23 | 試験は Node 自身の警告の行（`(node:123) …`）を標準エラーの比較から除く。デスクトップの起動・試験のスクリプトは `pnpm` を呼ばず `node --run` で作る | NODE_USE_ENV_PROXY=1 の環境で Node が起動時に出す警告は Akari からは止められない。corepack だけの環境では `pnpm` が PATH に無い | — |
+| 2026-12-25 | 見直し Round 2: 「履歴の思考も送る」接続先は、覚えたことを設定（`capabilities.replayReasoning`）に保存し、その分の思考も文脈の概算に数える | 保存しないと実行のたびに 422 → 送り直しになる。数えないと、思考の長いモデルで圧縮前に文脈が溢れる | 欄を消せば以前どおり（毎回断られてから付ける）。判定し直しでも戻る |
+| 2026-12-25 | 見直し Round 2: 任意パラメータは、名前を言わない「知らない欄」の断り（`Extra inputs are not permitted` など）でも1つずつ落として送り直す | FastAPI 系のサーバが名前を言わずに 422 を返し、思考の指定が付いたまま失敗していた | `GENERIC_DROP_ORDER` の判定を外す |
+| 2026-12-25 | 見直し Round 2: 1つの応答に同じ呼び出しが並んでも、その応答の中では止めない（警告を返し続け、次の応答でも繰り返したら止める） | モデルが警告を読む前に作業ごと止まっていた | 同じ応答での扱いを外す（以前は4つ目で即停止） |
+| 2026-12-25 | 見直し Round 2: 一致しない `edit_file` は承認を求める前に断る。作業では履歴の画像を送らず、送っていないと書く。Web のリンクは同じページ内・重複・追跡引数・長い URL を書かない | 許可しても失敗する承認画面を出さない。黙って落とさない。取得したページの枠を URL で埋めない | それぞれの判定を外す |
 
 ## 9. 今の状態
 
@@ -238,7 +242,7 @@
     `mcp add/list/tools/trust/rm/doctor/serve`、`index …`、`web search/fetch/doctor/enable/disable`、`projects`、`run` / `chat` の `--project`
   - `tools/mock-llm-server.mjs`: 開発用の模擬OpenAI互換サーバ
   - `tools/mock-mcp-server.mjs`: 開発用の模擬MCPサーバ（SDK を使わずに手で話す。stdio / HTTP）
-- 検証済み: 自動テスト459件（core 352 / embed 4 / server 20 / CLI 71 / desktop 12）と、デスクトップを実際に起動する試験39件（Linux・画面なし）。模擬サーバに対する通し動作。
+- 検証済み: 自動テスト473件（core 366 / embed 4 / server 20 / CLI 71 / desktop 12）と、デスクトップを実際に起動する試験39件（Linux・画面なし）。模擬サーバに対する通し動作。
   特にパス境界18件、ツール18件、実行ループと取り消し21件、代替方式と両対応20件を重点的に。
 - 実機確認用: `bash tools/verify-local-llm.sh <ベースURL> [モデル...]` で複数モデルを
   比較し、貼れる報告が1ファイルに出る

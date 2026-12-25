@@ -6,6 +6,7 @@ import {
   estimateTokens,
   windowTokensFor,
   createProvider,
+  reasoningReplaySaver,
   getProviderError,
   isAkariError,
   isLikelyChatModel,
@@ -551,7 +552,10 @@ export class ChatService {
     } catch (err) {
       throw new UserFacingError(toUiError(err));
     }
-    const provider = createProvider(endpoint, { logger: this.logger });
+    const provider = createProvider(endpoint, {
+      logger: this.logger,
+      onReasoningReplay: reasoningReplaySaver(endpoint.id, this.root, this.logger),
+    });
     const model = projectModel ?? (await this.pickModel(endpoint, () => provider.listModels()));
     const conv =
       existing ??

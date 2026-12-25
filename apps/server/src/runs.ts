@@ -5,6 +5,7 @@ import {
   Session,
   Workspace,
   createProvider,
+  reasoningReplaySaver,
   decideToolsMode,
   detectSandbox,
   diffJournal,
@@ -382,7 +383,9 @@ export class RunManager {
     try {
       const { config } = await loadConfig(this.opts.root);
       const endpoint = await resolveEndpoint(config, record.endpointId, this.opts.root);
-      const provider = (this.opts.providerFor ?? defaultProvider)(endpoint, this.opts.logger);
+      const provider = this.opts.providerFor
+        ? this.opts.providerFor(endpoint, this.opts.logger)
+        : defaultProvider(endpoint, this.opts.logger, this.opts.root);
       const model = record.model ?? (await pickModel(endpoint, provider));
       record.model = model;
       const requested = record.tools ?? null;
@@ -960,8 +963,11 @@ export class RunManager {
   }
 }
 
-function defaultProvider(endpoint: ResolvedEndpoint, logger: Logger): Provider {
-  return createProvider(endpoint, { logger });
+function defaultProvider(endpoint: ResolvedEndpoint, logger: Logger, root: string): Provider {
+  return createProvider(endpoint, {
+    logger,
+    onReasoningReplay: reasoningReplaySaver(endpoint.id, root, logger),
+  });
 }
 
 async function pickModel(endpoint: ResolvedEndpoint, provider: Provider): Promise<string> {

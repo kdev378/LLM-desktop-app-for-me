@@ -18,6 +18,7 @@ import {
   updateConfig,
   withProbeResult,
   endpointKeyRef,
+  reasoningReplaySaver,
 } from '../dist/index.js';
 
 async function tmpHome(): Promise<string> {
@@ -250,4 +251,33 @@ test('判定の結果はモデルごとに残り、手で指定した文脈長�
 test('鍵の保存名は記号を _ に置き換える', () => {
   assert.equal(endpointKeyRef('ローカル LM'), 'key______LM');
   assert.equal(endpointKeyRef('open-ai_2'), 'key_open-ai_2');
+});
+
+test('「履歴の思考も送る」は覚えて保存し、判定し直すと忘れる', async () => {
+  const home = await tmpHome();
+  const { config, endpoint } = addEndpoint(defaultConfig(), {
+    name: 'K2',
+    baseUrl: 'http://localhost:1/v1',
+  });
+  await saveConfig(config, home);
+  assert.equal(endpoint.capabilities.replayReasoning, false, '既定は送らない');
+  reasoningReplaySaver(endpoint.id, home)();
+  // 保存は待たずに返る（送るのを止めない）。書き終わるまで待つ
+  let saved = false;
+  for (let i = 0; i < 50 && !saved; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    saved = (await loadConfig(home)).config.endpoints[0]!.capabilities.replayReasoning;
+  }
+  assert.equal(saved, true);
+  const reprobed = withProbeResult((await loadConfig(home)).config, endpoint.id, {
+    reachable: true,
+    models: [],
+    usageReported: false,
+    streamsToolCalls: false,
+    notes: [],
+    tools: 'native',
+    contextTokens: null,
+    testedModel: 'k2',
+  });
+  assert.equal(reprobed.endpoints[0]!.capabilities.replayReasoning, false);
 });

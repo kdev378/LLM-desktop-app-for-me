@@ -8,15 +8,31 @@ import type { TranscriptEntry } from '../agent/transcript.js';
 /** 文字数からの概算の係数。日本語混じりのコードでの当たり具合は未実測（16-context.md「未解決」）。 */
 export const CHARS_PER_TOKEN = 2.2;
 
-/** 送るものの概算トークン数（メッセージと道具の定義）。 */
-export function estimateTokens(messages: ChatMessage[], tools?: ToolDefinition[]): number {
+/**
+ * 画像1枚の概算トークン数。モデルと解像度で数百〜数千と幅があるため、多めに見る
+ * （少なく見積もって溢れるより、早めに圧縮するほうが被害が小さい）。
+ */
+export const IMAGE_TOKENS = 1000;
+
+/**
+ * 送るものの概算トークン数（メッセージと道具の定義）。
+ * includeReasoning: 履歴の応答に思考も載せて送る接続先（provider.replaysReasoning）。思考は本文の数倍あることがある。
+ */
+export function estimateTokens(
+  messages: ChatMessage[],
+  tools?: ToolDefinition[],
+  opts: { includeReasoning?: boolean } = {},
+): number {
   let chars = 0;
+  let images = 0;
   for (const m of messages) {
     chars += m.content.length + 8; // 役割などの包みの分
     for (const c of m.toolCalls ?? []) chars += c.name.length + c.argumentsRaw.length + 16;
+    if (opts.includeReasoning && m.role === 'assistant' && m.reasoning) chars += m.reasoning.length;
+    images += m.images?.length ?? 0;
   }
   if (tools && tools.length > 0) chars += JSON.stringify(tools).length;
-  return Math.ceil(chars / CHARS_PER_TOKEN);
+  return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS;
 }
 
 /**

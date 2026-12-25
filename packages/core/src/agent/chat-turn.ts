@@ -131,7 +131,12 @@ export async function* chatTurn(
         await saveInflight();
         break;
       case 'finish': {
-        messages.push({ role: 'assistant', content: text });
+        // 思考も残す（続けて送るとき、履歴の思考を求める接続先で空の思考にならないように。保存から再開したときと同じ形）
+        messages.push({
+          role: 'assistant',
+          content: text,
+          ...(reasoning !== '' ? { reasoning } : {}),
+        });
         if (record) {
           await record.save(() =>
             record.recorder.record(turnId, {
@@ -162,7 +167,12 @@ export async function* chatTurn(
         return;
       }
       case 'error': {
-        if (text !== '') messages.push({ role: 'assistant', content: text });
+        if (text !== '')
+          messages.push({
+            role: 'assistant',
+            content: text,
+            ...(reasoning !== '' ? { reasoning } : {}),
+          });
         if (record) {
           const aborted = ev.error.kind === 'aborted';
           await record.save(() =>

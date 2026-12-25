@@ -77,3 +77,24 @@ export async function resolveImages(
   }
   return out;
 }
+
+/**
+ * 画像を送らない場面（作業のエージェント実行は画像を読み込まない）で、画像を外し、印に「送っていません」と書く。
+ * 外さないと、実体の無い画像は provider で黙って落ち、モデルは「[画像: …]」の印だけを見て戸惑う。
+ */
+export function withoutImages(messages: ChatMessage[], why: string): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.images || m.images.length === 0) return m;
+    let content = m.content;
+    for (const img of m.images) {
+      const name = img.name ?? '名前のないファイル';
+      const marker = imageMarker(name);
+      const replaced = `[画像: ${name}（${why}）]`;
+      content = content.includes(marker)
+        ? content.replace(marker, replaced)
+        : `${content}\n\n${replaced}`;
+    }
+    const { images: _drop, ...rest } = m;
+    return { ...rest, content };
+  });
+}

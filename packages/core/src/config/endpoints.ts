@@ -2,6 +2,7 @@ import { AkariError } from '../util/errors.js';
 import { shortId } from '../util/ids.js';
 import { endpointSchema, describeIssues, type Config, type Endpoint } from './schema.js';
 import { loadCredentials, resolveKey } from './credentials.js';
+import { updateConfig } from './config.js';
 import type { EndpointProbeResult } from '../provider/types.js';
 
 /**
@@ -178,6 +179,8 @@ export function withProbeResult(
       streamsToolCalls: result.streamsToolCalls,
       probedAt,
       probedModel: result.testedModel,
+      // 判定し直したら、送り方で覚えたことも忘れて初めから（次に求められればまた覚える）
+      replayReasoning: false,
       byModel: {
         ...target.capabilities.byModel,
         ...(result.testedModel
@@ -194,4 +197,29 @@ export function withProbeResult(
       },
     },
   });
+}
+
+/**
+ * 「履歴の思考も送る」を覚える（provider の onReasoningReplay に渡す）。保存の失敗は実行を止めない。
+ * 覚えないと、送るたびに作り直す provider（デスクトップ・CLI の1回ごとの実行）で、毎回 400/422 → 送り直しになる。
+ */
+export function reasoningReplaySaver(
+  endpointId: string,
+  root: string | undefined,
+  logger?: { warn(event: string, data?: Record<string, unknown>): void },
+): () => void {
+  return () => {
+    void updateConfig((c) => {
+      const target = c.endpoints.find((e) => e.id === endpointId);
+      if (!target || target.capabilities.replayReasoning) return c;
+      return updateEndpoint(c, endpointId, {
+        capabilities: { ...target.capabilities, replayReasoning: true },
+      });
+    }, root).catch((err: unknown) =>
+      logger?.warn('provider.reasoningReplaySaveFailed', {
+        endpointId,
+        message: (err as Error).message,
+      }),
+    );
+  };
 }

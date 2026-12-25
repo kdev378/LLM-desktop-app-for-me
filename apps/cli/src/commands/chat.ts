@@ -2,6 +2,7 @@ import readline from 'node:readline';
 import {
   chatSystemPrompt,
   createProvider,
+  reasoningReplaySaver,
   getProviderError,
   type ChatMessage,
   type ConversationRecorder,
@@ -45,7 +46,10 @@ export async function chatCommand(opts: ChatOptions): Promise<void> {
     projectEndpoint(ctx, project, opts.endpoint),
     opts.timeout,
   );
-  const provider = createProvider(endpoint, { logger: ctx.logger });
+  const provider = createProvider(endpoint, {
+    logger: ctx.logger,
+    onReasoningReplay: reasoningReplaySaver(endpoint.id, ctx.root, ctx.logger),
+  });
   const model = await pickModel(
     endpoint,
     projectModel(project, endpoint.id, opts.model),

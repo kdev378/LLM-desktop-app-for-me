@@ -1,6 +1,11 @@
 import path from 'node:path';
 import { render } from 'ink';
-import { Workspace, createProvider, describeProjectContext } from '@akari/core';
+import {
+  Workspace,
+  createProvider,
+  reasoningReplaySaver,
+  describeProjectContext,
+} from '@akari/core';
 import {
   createContext,
   pickEndpoint,
@@ -52,7 +57,10 @@ export async function interactiveCommand(opts: InteractiveOptions): Promise<void
   const startupNotes: string[] = [];
 
   const endpoint = await pickEndpoint(ctx, opts.endpoint, opts.timeout);
-  const provider = createProvider(endpoint, { logger: ctx.logger });
+  const provider = createProvider(endpoint, {
+    logger: ctx.logger,
+    onReasoningReplay: reasoningReplaySaver(endpoint.id, ctx.root, ctx.logger),
+  });
   const model = await pickModel(endpoint, opts.model, async () =>
     (await provider.listModels()).map((m) => m.id),
   );

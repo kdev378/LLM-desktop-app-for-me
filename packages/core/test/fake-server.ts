@@ -20,7 +20,11 @@ export type FakeBehavior =
   | { kind: 'slowHeaders'; delayMs: number; then: FakeBehavior }
   | { kind: 'hang' }
   /** 履歴の assistant に reasoning_content が無ければ 422 を返す（IFM の K2 の挙動）。 */
-  | { kind: 'requireReasoningReplay'; then: FakeBehavior };
+  | { kind: 'requireReasoningReplay'; then: FakeBehavior }
+  /** 指定した任意パラメータが本体にある限り、任意の文で断る（名前を言わないサーバの再現）。 */
+  | { kind: 'rejectParamWith'; param: string; status: number; message: string; then: FakeBehavior }
+  /** [DONE] まで書いたあと、接続を閉じない（keep-alive の中継の再現）。 */
+  | { kind: 'doneNoClose'; chunks: string[] };
 
 export type FakeServer = {
   url: string;
@@ -153,6 +157,24 @@ function handleChat(
       }
       handleChat(res, behavior.then, body, advance);
       return;
+    }
+
+    case 'rejectParamWith': {
+      if (body && typeof body === 'object' && behavior.param in (body as object)) {
+        res.writeHead(behavior.status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ detail: [{ msg: behavior.message }] }));
+        return;
+      }
+      handleChat(res, behavior.then, body, advance);
+      return;
+    }
+
+    case 'doneNoClose': {
+      sse(res);
+      for (const c of behavior.chunks) res.write(chunk({ content: c }));
+      res.write(chunk({}, 'stop'));
+      res.write('data: [DONE]\n\n');
+      return; // 閉じない
     }
 
     case 'rejectStreamOptions': {

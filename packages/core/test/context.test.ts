@@ -11,6 +11,8 @@ import {
   parseDigest,
   selectForCompaction,
   compactThreshold,
+  estimateTokens,
+  IMAGE_TOKENS,
   compact,
   compactionBudget,
   answerTokens,
@@ -806,4 +808,95 @@ test('切り詰めは古い手の出力から。直前の手の出力（いま�
     ['t3', 't4'],
     '直前の手の出力は後回し',
   );
+});
+
+// ---------------- 見直し Round 2（R1・R8） ----------------
+
+test('見積もり: 履歴の思考を送る接続先では思考も数え、画像は1枚ごとに数える', () => {
+  const messages: ChatMessage[] = [
+    { role: 'user', content: '質問' },
+    { role: 'assistant', content: '答え', reasoning: 'x'.repeat(22_000) },
+  ];
+  const plain = estimateTokens(messages);
+  const withReasoning = estimateTokens(messages, undefined, { includeReasoning: true });
+  assert.ok(withReasoning - plain >= 9_000, `${plain} → ${withReasoning}`);
+  const image: ChatMessage = {
+    role: 'user',
+    content: '[画像: a.png]',
+    images: [{ mimeType: 'image/png', name: 'a.png', data: 'AAAA' }],
+  };
+  assert.ok(estimateTokens([image]) >= IMAGE_TOKENS, '画像を 0 と数えない');
+});
+
+test('履歴の思考を送る接続先では、思考の量も見て圧縮を始める（数えないと、気づかず溢れる）', async () => {
+  const think = 'か'.repeat(6000);
+  const transcript: TranscriptEntry[] = [];
+  for (let i = 0; i < 4; i++) {
+    transcript.push({ id: `U${i}`, role: 'user', text: `質問${i}` } as TranscriptEntry);
+    transcript.push({
+      id: `A${i}`,
+      role: 'assistant',
+      text: `答え${i}`,
+      reasoning: think,
+    } as TranscriptEntry);
+  }
+  const compactions = async (replays: boolean) => {
+    const { workspace, home } = await setup();
+    const { p } = provider([{ text: 'はい' }]);
+    const session = Session.create({
+      provider: { ...p, replaysReasoning: replays },
+      model: 'm',
+      workspace,
+      root: home,
+      permissionMode: 'full',
+      transcript,
+      context: {
+        settings: settings({ compactAtTokens: 6000, keepRecentTurns: 1 }),
+        windowTokens: null,
+        endpointId: 'ep_ctx',
+      },
+    });
+    const events = await run(session, '続けて');
+    return events.filter((e) => e.type === 'compaction-start').length;
+  };
+  assert.equal(await compactions(false), 0, '思考を送らない接続先では、本文だけなので圧縮しない');
+  assert.ok((await compactions(true)) >= 1, '思考も送るなら、その分で閾値を超えて圧縮する');
+});
+
+test('圧縮版の形が違ってやり直させるとき、前の応答の思考も履歴に残す', async () => {
+  const calls: ChatRequest[] = [];
+  const p: Provider = {
+    endpointId: 'ep_retry',
+    async listModels() {
+      return [{ id: 'm' }];
+    },
+    async probe(): Promise<never> {
+      throw new Error('使わない');
+    },
+    async *chat(req: ChatRequest): AsyncGenerator<ChatEvent, void, void> {
+      calls.push(structuredClone(req));
+      yield { type: 'start', model: req.model };
+      yield { type: 'reasoning-delta', text: '形を考える' };
+      yield {
+        type: 'text-delta',
+        text: calls.length === 1 ? '形の違う答え' : fence(validDigestFor(req)),
+      };
+      yield { type: 'finish', reason: 'stop' };
+    },
+  };
+  const us = units(2);
+  const r = await compact({
+    provider: p,
+    model: 'm',
+    units: us,
+    previous: null,
+    knownIds: knownOf(us),
+    budgetTokens: 16384,
+    windowTokens: 32768,
+    reasoningTokens: 1024,
+  });
+  assert.equal(r.fallback, undefined, r.notes.join('\n'));
+  assert.equal(calls.length, 2);
+  const retried = calls[1]!.messages.find((m) => m.role === 'assistant')!;
+  assert.equal(retried.reasoning, '形を考える');
 });

@@ -1087,3 +1087,94 @@ test('答え終わる直前に差し込まれた追記も、取りこぼさず�
   assert.ok(end && end.type === 'run-end' && end.reason === 'done');
   assert.deepEqual(session.takeInjected(), []);
 });
+
+// ---------------- 見直し Round 2（R6・R7・R8） ----------------
+
+test('同じ呼び出しが1つの応答に並んでも、警告を読む前には止めない（次の応答で直せば続く）', async () => {
+  const { workspace, home } = await setup({ 'a.txt': 'x\n' });
+  const same = { tool: 'read_file', args: { path: 'a.txt' } };
+  const provider = script(same, same, { tools: [same, same] }, { text: 'ここまでで答えます' });
+  const session = Session.create({
+    provider,
+    model: 'fake-model',
+    workspace,
+    root: home,
+    permissionMode: 'full',
+    maxSteps: 10,
+  });
+  const { end, events } = await run(session, '読んで');
+  assert.equal(end.reason, 'done', '同じ応答の4つ目で止めない');
+  assert.equal(events.filter((e) => e.type === 'tool-start').length, 2);
+  const results = provider.calls[3]!.messages.filter((m) => m.role === 'tool').slice(-2);
+  for (const r of results) assert.match(r.content, /繰り返している.*実行していません/);
+});
+
+test('承認制でも、一致しない edit_file は承認を求めずに断る（差分の無い承認画面を出さない）', async () => {
+  const { workspace, home } = await setup({ 'a.txt': 'hello\n' });
+  const provider = script(
+    { tool: 'edit_file', args: { path: 'a.txt', oldText: 'nothing', newText: 'x' } },
+    { text: '読み直します' },
+  );
+  const session = Session.create({
+    provider,
+    model: 'fake-model',
+    workspace,
+    root: home,
+    permissionMode: 'ask',
+  });
+  const { events } = await run(session, '直して');
+  assert.equal(events.filter((e) => e.type === 'approval-request').length, 0);
+  const result = provider.calls[1]!.messages.at(-1)!;
+  assert.equal(result.role, 'tool');
+  assert.match(result.content, /oldText が見つかりません/);
+});
+
+test('任意の引数に null が入った edit_file でも、承認画面に差分が出る', async () => {
+  const { workspace, home } = await setup({ 'a.txt': 'hello\n' });
+  const provider = script(
+    {
+      tool: 'edit_file',
+      args: { path: 'a.txt', oldText: 'hello', newText: 'こんにちは', replaceAll: null },
+    },
+    { text: '直しました' },
+  );
+  const session = Session.create({
+    provider,
+    model: 'fake-model',
+    workspace,
+    root: home,
+    permissionMode: 'ask',
+  });
+  const { events } = await run(session, '直して');
+  const req = events.find((e) => e.type === 'approval-request') as Extract<
+    RunEvent,
+    { type: 'approval-request' }
+  >;
+  assert.ok(req, '承認を求める');
+  assert.equal(req.preview?.kind, 'diff');
+});
+
+test('会話から続けた履歴に画像があれば、作業では送っていないと書いて外す（黙って落とさない）', async () => {
+  const { workspace, home } = await setup();
+  const provider = script({ text: 'はい' });
+  const session = Session.create({
+    provider,
+    model: 'fake-model',
+    workspace,
+    root: home,
+    permissionMode: 'full',
+    transcript: [
+      {
+        id: 'U1',
+        role: 'user',
+        text: '[画像: shot.png]\nこれは何？',
+        images: [{ mimeType: 'image/png', dataRef: 'x/shot.png', name: 'shot.png' }],
+      },
+      { id: 'A1', role: 'assistant', text: 'スクリーンショットです' },
+    ],
+  });
+  await run(session, '続けて');
+  const first = provider.calls[0]!.messages.find((m) => m.role === 'user')!;
+  assert.equal(first.images, undefined);
+  assert.match(first.content, /\[画像: shot\.png（作業では画像を送っていません）\]/);
+});

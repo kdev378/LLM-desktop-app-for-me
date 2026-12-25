@@ -133,6 +133,8 @@ export type EndpointProbeResult = {
 
 export interface Provider {
   readonly endpointId: string;
+  /** 履歴の応答に思考（reasoning_content）も載せて送っているか。送る量の見積もりに使う。 */
+  readonly replaysReasoning?: boolean;
   listModels(signal?: AbortSignal): Promise<ModelInfo[]>;
   chat(req: ChatRequest, signal?: AbortSignal): AsyncGenerator<ChatEvent, void, void>;
   probe(model?: string, signal?: AbortSignal): Promise<EndpointProbeResult>;

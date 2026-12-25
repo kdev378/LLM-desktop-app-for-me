@@ -166,7 +166,7 @@ async function digestChunk(
   let grow = 1;
   for (let attempt = 0; attempt < 2;) {
     let text = '';
-    let reasoningChars = 0;
+    let reasoning = '';
     let finish: FinishReason | null = null;
     const room = answerRoom(req, messages);
     if (room !== null && room < MIN_ANSWER_TOKENS) {
@@ -191,7 +191,7 @@ async function digestChunk(
       req.signal,
     )) {
       if (ev.type === 'text-delta') text += ev.text;
-      else if (ev.type === 'reasoning-delta') reasoningChars += ev.text.length;
+      else if (ev.type === 'reasoning-delta') reasoning += ev.text;
       else if (ev.type === 'finish') finish = ev.reason;
       else if (ev.type === 'error') {
         return ev.error.kind === 'aborted'
@@ -204,7 +204,7 @@ async function digestChunk(
     // 上限で切れた（思考で使い切った）。形式の指摘をしても意味が無い。枠を伸ばすか、分けてもらう
     if (finish === 'length') {
       const detail =
-        `モデルの思考が長く、圧縮版を書き終える前に応答の上限（${maxTokens} トークン、思考 約${reasoningChars} 文字）に達しました` +
+        `モデルの思考が長く、圧縮版を書き終える前に応答の上限（${maxTokens} トークン、思考 約${reasoning.length} 文字）に達しました` +
         (req.windowTokens === null
           ? '。文脈長が分からないため伸ばしていません（akari config endpoints probe --context で設定できます）'
           : '。context.digestReasoningTokens を増やすか、文脈長を伸ばすと通ることがあります');
@@ -216,7 +216,8 @@ async function digestChunk(
     }
     lastError = parsed.error;
     // 1度だけ、何が違ったかを伝えてやり直させる
-    messages.push({ role: 'assistant', content: text });
+    // 思考も残す（履歴の思考を送るよう求める接続先では、無いと断られる。載せるかは provider が決める）
+    messages.push({ role: 'assistant', content: text, ...(reasoning !== '' ? { reasoning } : {}) });
     messages.push({
       role: 'user',
       content: `[akari] 形式が違います: ${parsed.error}\n説明は書かずに、\`\`\`akari-digest のブロック1つだけを出してください。`,
@@ -231,7 +232,9 @@ async function digestChunk(
  * 文脈長が分からなければ伸ばさない（送れない量を頼むと、サーバによっては断られるため）。
  */
 export function answerTokens(
-  req: Pick<CompactRequest, 'windowTokens' | 'reasoningTokens'>,
+  req: Pick<CompactRequest, 'windowTokens' | 'reasoningTokens'> & {
+    provider?: { replaysReasoning?: boolean };
+  },
   messages: ChatMessage[],
   grow: number,
 ): number {
@@ -244,11 +247,16 @@ export function answerTokens(
 
 /** 応答に回せる残り。文脈長が分からなければ null。概算は少なめに出ることがあるので、1割多めに見る。 */
 function answerRoom(
-  req: Pick<CompactRequest, 'windowTokens'>,
+  req: Pick<CompactRequest, 'windowTokens'> & { provider?: { replaysReasoning?: boolean } },
   messages: ChatMessage[],
 ): number | null {
   if (req.windowTokens === null) return null;
-  const chars = messages.reduce((n, m) => n + m.content.length, 0);
+  // 履歴の思考も送る接続先では、やり直しのときに前回の思考も入力に載る
+  const replay = req.provider?.replaysReasoning === true;
+  const chars = messages.reduce(
+    (n, m) => n + m.content.length + (replay && m.reasoning ? m.reasoning.length : 0),
+    0,
+  );
   const input = Math.ceil((chars / CHARS_PER_TOKEN) * 1.1);
   return Math.floor(req.windowTokens * WINDOW_USE) - input;
 }

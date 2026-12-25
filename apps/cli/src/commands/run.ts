@@ -9,6 +9,7 @@ import {
   WEB_TOOL_NAMES,
   describeSandbox,
   createProvider,
+  reasoningReplaySaver,
   renderProjectFiles,
   type ApprovalDecision,
   type RunEvent,
@@ -102,7 +103,10 @@ export async function runCommand(promptArgs: string[], opts: RunOptions): Promis
     projectEndpoint(ctx, project, opts.endpoint),
     opts.timeout,
   );
-  const provider = createProvider(endpoint, { logger: ctx.logger });
+  const provider = createProvider(endpoint, {
+    logger: ctx.logger,
+    onReasoningReplay: reasoningReplaySaver(endpoint.id, ctx.root, ctx.logger),
+  });
   const model = await pickModel(
     endpoint,
     projectModel(project, endpoint.id, opts.model),

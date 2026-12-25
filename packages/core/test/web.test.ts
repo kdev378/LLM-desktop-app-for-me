@@ -583,3 +583,21 @@ test('下ごしらえ: 無効なら渡さない。読み取りのみには web_s
   );
   assert.match(tav.notices[0]!.message, /Web 検索は使えません: Tavily の鍵が設定されていません/);
 });
+
+test('リンク: 同じページの中・追跡用の引数・繰り返し・長すぎる URL は書かない（文言は残す）', () => {
+  const long = 'https://example.com/x?' + 'a=1&'.repeat(80);
+  const html = `<html><body><main>
+    <p><a href="https://example.com/page#top">先頭へ</a></p>
+    <p><a href="https://example.com/doc?utm_source=x&id=3">資料</a></p>
+    <p><a href="https://example.com/doc?id=3">もう一度資料</a></p>
+    <p><a href="${long}">長いリンク</a></p>
+  </main></body></html>`;
+  const text = htmlToText(html, 'https://example.com/page').text;
+  assert.match(text, /先頭へ/);
+  assert.doesNotMatch(text, /page#top/);
+  assert.match(text, /資料 \(https:\/\/example\.com\/doc\?id=3\)/);
+  assert.equal(text.split('https://example.com/doc?id=3').length - 1, 1, '同じ URL は1度だけ');
+  assert.doesNotMatch(text, /utm_source/);
+  assert.match(text, /長いリンク/);
+  assert.doesNotMatch(text, /a=1&a=1/);
+});

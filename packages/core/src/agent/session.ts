@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ulid, shortId } from '../util/ids.js';
 import { renderFileForModel, type FilePart } from '../store/attachments.js';
+import { withoutImages } from '../store/replay.js';
 import { ChangeJournal, type UndoResult } from './journal.js';
 import { Workspace } from '../tools/workspace.js';
 import { selectTools, toolDefinitions, findTool } from '../tools/registry.js';
@@ -155,6 +156,8 @@ type BuiltRequest = {
   tools?: ToolDefinition[];
   /** 文字数からの概算。実測との比を取るのに使う。 */
   rawEstimate: number;
+  /** 組み立てたとき、履歴の思考も送る前提で数えたか。途中で変わったら、その実測で補正しない。 */
+  replay: boolean;
   /** 判断に使う量（実測で補正したもの。無ければ概算）。 */
   tokens: number;
   estimatedOnly: boolean;
@@ -367,6 +370,11 @@ export class Session {
   /** 最後に送ったリクエストの文脈の量。まだ送っていなければ null。 */
   get contextUsage(): ContextUsage | null {
     return this.lastUsage;
+  }
+
+  /** 接続先が履歴の思考も送っているか（送る量の見積もりに思考を数える）。 */
+  private replaysReasoning(): boolean {
+    return this.opts.provider.replaysReasoning === true;
   }
 
   /** 送る合間に設定を変える。実行中は変えない（その実行の判断が途中で変わるため）。 */
@@ -623,7 +631,10 @@ export class Session {
           // 実測が来たら、以後の概算をこれで補正する（実測を最優先する。16-context.md）。
           // ただし概算の半分〜2倍の外は信じない。文字数からの概算がそこまで外れることはまず無く、
           // 外れた報告を信じると、溢れるまで圧縮しなくなる
-          if (ev.usage && ev.usage.prompt > 0 && prepared.rawEstimate > 0) {
+          // 送っている途中で「履歴の思考も送る」に変わったら、数えた前提と送った中身が違うので補正に使わない
+          if (this.replaysReasoning() !== prepared.replay) {
+            this.calibration = null;
+          } else if (ev.usage && ev.usage.prompt > 0 && prepared.rawEstimate > 0) {
             this.calibration = Math.min(
               CALIBRATION_MAX,
               Math.max(CALIBRATION_MIN, ev.usage.prompt / prepared.rawEstimate),
@@ -769,15 +780,20 @@ export class Session {
       }
 
       let abortRequested = false;
+      // この応答の中で繰り返しを警告した呼び出し。同じ応答の中では、モデルはまだ警告を読めていないので止めない
+      const warnedInStep = new Set<string>();
       for (const call of calls) {
         if (this.aborted) {
           abortRequested = true;
           break;
         }
 
-        history.push(callFingerprint(call.name, call.argumentsRaw));
+        const fingerprint = callFingerprint(call.name, call.argumentsRaw);
+        history.push(fingerprint);
         if (history.length > 16) history.shift();
-        const repeats = repeatCount(history);
+        const counted = repeatCount(history);
+        // 同じ応答の中で既に警告したものは、何度並んでも「警告の回」として扱う（止めるのは、警告を読んだ次の応答から）
+        const repeats = warnedInStep.has(fingerprint) ? LOOP_WARN_AT : counted;
         const shown = `${call.name} ${call.argumentsRaw.length > 200 ? `${call.argumentsRaw.slice(0, 200)}…` : call.argumentsRaw}`;
         if (repeats > LOOP_WARN_AT) {
           yield {
@@ -800,6 +816,7 @@ export class Session {
             level: 'warn',
             message: `同じ呼び出しの繰り返しを検出しました。今回は実行せず、モデルに伝えます: ${shown}`,
           };
+          warnedInStep.add(fingerprint);
           yield { type: 'tool-result', callId: call.id, name: call.name, ok: false, summary: msg };
           yield* this.pushToolResult(call, false, msg);
           continue;
@@ -1204,15 +1221,18 @@ export class Session {
       );
     const messages: ChatMessage[] = [
       { role: 'system', content: system },
-      ...buildApiMessages(visible),
+      // 作業では画像を読み込まない。会話から続けた履歴に画像があれば、送っていないことを書いて外す
+      ...withoutImages(buildApiMessages(visible), '作業では画像を送っていません'),
     ];
     const defs =
       base.toolsMode === 'prompted' || tools.length === 0 ? undefined : toolDefinitions(tools);
-    const rawEstimate = estimateTokens(messages, defs);
+    const replay = this.replaysReasoning();
+    const rawEstimate = estimateTokens(messages, defs, { includeReasoning: replay });
     return {
       messages,
       ...(defs ? { tools: defs } : {}),
       rawEstimate,
+      replay,
       tokens: this.calibration ? Math.ceil(rawEstimate * this.calibration) : rawEstimate,
       estimatedOnly: this.calibration === null,
     };
@@ -1346,7 +1366,9 @@ export class Session {
       if (keep === 1) return units;
       const taking = new Set(units.flatMap((u) => u.entries.map((e) => e.id)));
       const rest = this.entries.filter((e) => !this.covered.has(e.id) && !taking.has(e.id));
-      const raw = estimateTokens(buildApiMessages(rest));
+      const raw = estimateTokens(buildApiMessages(rest), undefined, {
+        includeReasoning: this.replaysReasoning(),
+      });
       const tokens = this.calibration ? raw * this.calibration : raw;
       if (tokens <= threshold * 0.5) return units;
     }

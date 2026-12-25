@@ -354,9 +354,15 @@ test('作業フォルダなしでは走らせない。git の道具は API か�
 
 test('承認要求が HTTP に出て、HTTP で許可・拒否できる。解決済みへの答えは 409', async () => {
   const s = await setup({
+    // 2回目の実行は、1回目で直した後の中身を直そうとする（一致しない置き換えは承認の前に断られるため）
     script: (req, turn) =>
       turn === 0
-        ? { tool: 'edit_file', args: { path: 'README.md', oldText: 'タイポ', newText: '誤字' } }
+        ? {
+            tool: 'edit_file',
+            args: req.messages.some((m) => m.role === 'user' && m.content.includes('もう一度'))
+              ? { path: 'README.md', oldText: '誤字', newText: '誤り' }
+              : { path: 'README.md', oldText: 'タイポ', newText: '誤字' },
+          }
         : { text: '終わり' },
   });
   try {
@@ -397,6 +403,7 @@ test('承認要求が HTTP に出て、HTTP で許可・拒否できる。解決
     await waitFor(async () => (await statusOf(s, id2)).status === 'done');
     const last = s.provider.calls.at(-1)!;
     assert.ok(last.messages.some((m) => m.role === 'tool' && m.content.includes('今はいらない')));
+    assert.equal(await fs.readFile(path.join(s.repo, 'README.md'), 'utf8'), '# サンプル\n誤字\n');
   } finally {
     await s.server.close();
   }

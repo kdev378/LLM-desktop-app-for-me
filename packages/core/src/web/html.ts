@@ -69,7 +69,7 @@ export function htmlToText(html: string, baseUrl: string): { title?: string; tex
   const inMain =
     root.tagName === 'main' || root.tagName === 'article' || attr(root, 'role') === 'main';
   const out = new Writer();
-  walk(root, out, { base: baseUrl, inMain, list: [] });
+  walk(root, out, { base: baseUrl, inMain, list: [], seen: new Set() });
   const text = out
     .done()
     .replace(/[ \t]+\n/g, '\n')
@@ -78,7 +78,16 @@ export function htmlToText(html: string, baseUrl: string): { title?: string; tex
   return { ...(title ? { title } : {}), text };
 }
 
-type State = { base: string; inMain: boolean; list: Array<{ ordered: boolean; n: number }> };
+type State = {
+  base: string;
+  inMain: boolean;
+  list: Array<{ ordered: boolean; n: number }>;
+  /** 一度書いたリンク先。同じ URL を何度も書かない（リンクの多いページで、枠が URL で埋まるのを防ぐ）。 */
+  seen: Set<string>;
+};
+
+/** これより長いリンク先は書かない（追跡用の長い引数などで、本文より URL が場所を取るため）。 */
+const MAX_LINK_URL = 200;
 
 function walk(node: Node, out: Writer, st: State): void {
   if (node.nodeName === '#text') {
@@ -134,8 +143,11 @@ function walk(node: Node, out: Writer, st: State): void {
       kids();
       const label = out.since(before).trim();
       const url = absolute(href, st.base);
-      if (url && label && label !== url) out.inline(` (${url})`);
-      else if (url && !label) out.inline(url);
+      // 書くのは、初めて出てきた・長すぎない URL だけ（文字は残すので、リンクの文言は失わない）
+      const fresh = url !== null && url.length <= MAX_LINK_URL && !st.seen.has(url);
+      if (fresh) st.seen.add(url);
+      if (fresh && label && label !== url) out.inline(` (${url})`);
+      else if (fresh && !label) out.inline(url);
       return;
     }
     case 'img': {
@@ -266,11 +278,27 @@ function clean(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
 }
 
+/** 追跡用の引数。中身に関係しないので落とす。 */
+const TRACKING_PARAM = /^(utm_[a-z]+|fbclid|gclid|mc_eid|mc_cid|ref_src)$/i;
+
+/**
+ * リンク先の絶対 URL。書く必要のないもの（同じページの中・http(s) 以外）は null。追跡用の引数は落とす。
+ */
 function absolute(href: string | null, base: string): string | null {
   if (!href || href.startsWith('#')) return null;
   try {
     const u = new URL(href, base);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : null;
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    for (const key of [...u.searchParams.keys()]) {
+      if (TRACKING_PARAM.test(key)) u.searchParams.delete(key);
+    }
+    // 同じページの別の場所（# だけが違う）は、URL を書いても役に立たない
+    const page = new URL(base);
+    page.hash = '';
+    const target = new URL(u.toString());
+    target.hash = '';
+    if (target.toString() === page.toString()) return null;
+    return u.toString();
   } catch {
     return null;
   }

@@ -43,6 +43,11 @@ export const capabilitiesSchema = z.object({
    * 上の tools/probedModel は「最後に判定したモデル」の写しで、表示用に残している。
    */
   byModel: z.record(modelCapabilitySchema).default({}),
+  /**
+   * この接続先は、履歴の応答に思考（reasoning_content）も付けるよう求めた（400/422 で知った）。
+   * 覚えておき、送るたびの「断られる → 送り直す」を繰り返さない。判定し直すと消える（docs/spec/02-provider.md）。
+   */
+  replayReasoning: z.boolean().default(false),
 });
 
 export const endpointSchema = z.object({

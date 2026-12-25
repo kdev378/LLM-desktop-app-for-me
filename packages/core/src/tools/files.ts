@@ -366,7 +366,7 @@ export const writeFileTool: ToolSpec = {
     required: ['path', 'content'],
   },
   async preview(args, ctx): Promise<ToolPreview | undefined> {
-    const a = writeArgs.safeParse(args);
+    const a = writeArgs.safeParse(dropNulls(args));
     if (!a.success) return undefined;
     const r = await ctx.workspace.resolve(a.data.path, 'write');
     if (!r.ok) return undefined;
@@ -430,47 +430,21 @@ export const editFileTool: ToolSpec = {
     },
     required: ['path', 'oldText', 'newText'],
   },
+  // 一致しない・決められない・変わらない置き換えは、承認を求める前に断る（差分の無い承認画面を出さない）
+  async check(args, ctx): Promise<ToolResult | null> {
+    const plan = await planEdit(args, ctx);
+    return 'ok' in plan ? plan : null;
+  },
   async preview(args, ctx): Promise<ToolPreview | undefined> {
-    const a = editArgs.safeParse(args);
-    if (!a.success) return undefined;
-    const r = await ctx.workspace.resolve(a.data.path, 'write');
-    if (!r.ok || !r.exists) return undefined;
-    const before = await fs.readFile(r.absolute, 'utf8').catch(() => null);
-    if (before === null) return undefined;
-    const e = applyEdit(before, a.data.oldText, a.data.newText, a.data.replaceAll);
-    if (e.count === 0 || (e.count > 1 && !a.data.replaceAll)) return undefined;
-    return { kind: 'diff', path: r.relative, before, after: e.after };
+    const plan = await planEdit(args, ctx);
+    if ('ok' in plan) return undefined;
+    return { kind: 'diff', path: plan.relative, before: plan.before, after: plan.after };
   },
   async run(args, ctx) {
-    const a = parse(editArgs, args);
-    if (isResult(a)) return a;
-
-    const r = await ctx.workspace.resolve(a.path, 'write');
-    if (!r.ok) return denied(r.message);
-    if (!r.exists) return denied(`ファイルがありません: ${a.path}`, 'not-found');
-
-    const before = await fs.readFile(r.absolute, 'utf8');
-    const { count, after } = applyEdit(before, a.oldText, a.newText, a.replaceAll);
-
-    if (count === 0) {
-      const numbered = /^\s*\d+\|\s/m.test(a.oldText);
-      return denied(
-        numbered
-          ? `${a.path} に oldText が見つかりません。oldText に read_file の行番号（「  12| 」の部分）が入っています。行番号を除いた中身だけを渡してください。`
-          : `${a.path} に oldText が見つかりません。read_file で現在の中身を確かめてください。`,
-        'no-match',
-      );
-    }
-    if (count > 1 && !a.replaceAll) {
-      return denied(
-        `${a.path} に oldText が ${count} 箇所あります。どこを直すか決められないので実行していません。前後を含めて一意にするか、replaceAll: true を指定してください。`,
-        'ambiguous',
-      );
-    }
-
-    if (after === before) {
-      return denied('置き換えても中身が変わりません。実行していません。', 'no-match');
-    }
+    const plan = await planEdit(args, ctx);
+    if ('ok' in plan) return plan;
+    const { a, after, count } = plan;
+    const r = { relative: plan.relative, absolute: plan.absolute };
 
     const pending = await ctx.journal.before(ctx.callId, 'modify', r.relative, r.absolute);
     try {
@@ -488,6 +462,57 @@ export const editFileTool: ToolSpec = {
     };
   },
 };
+
+/**
+ * edit_file の下ごしらえ（検査・事前の確認・差分・実行で共通）。断るときは ToolResult、通るときは書き込む中身。
+ * 小さいモデルが任意の引数に null を渡しても、ここで落とす（parse が dropNulls を通す）。
+ */
+async function planEdit(
+  args: unknown,
+  ctx: ToolContext,
+): Promise<
+  | ToolResult
+  | {
+      a: z.output<typeof editArgs>;
+      relative: string;
+      absolute: string;
+      before: string;
+      after: string;
+      count: number;
+    }
+> {
+  const a = parse(editArgs, args);
+  if (isResult(a)) return a;
+  const r = await ctx.workspace.resolve(a.path, 'write');
+  if (!r.ok) return denied(r.message);
+  if (!r.exists) return denied(`ファイルがありません: ${a.path}`, 'not-found');
+  let before: string;
+  try {
+    before = await fs.readFile(r.absolute, 'utf8');
+  } catch (err) {
+    return denied(`読めませんでした: ${(err as Error).message}`, 'failed');
+  }
+  const { count, after } = applyEdit(before, a.oldText, a.newText, a.replaceAll);
+  if (count === 0) {
+    const numbered = /^\s*\d+\|\s/m.test(a.oldText);
+    return denied(
+      numbered
+        ? `${a.path} に oldText が見つかりません。oldText に read_file の行番号（「  12| 」の部分）が入っています。行番号を除いた中身だけを渡してください。`
+        : `${a.path} に oldText が見つかりません。read_file で現在の中身を確かめてください。`,
+      'no-match',
+    );
+  }
+  if (count > 1 && !a.replaceAll) {
+    return denied(
+      `${a.path} に oldText が ${count} 箇所あります。どこを直すか決められないので実行していません。前後を含めて一意にするか、replaceAll: true を指定してください。`,
+      'ambiguous',
+    );
+  }
+  if (after === before) {
+    return denied('置き換えても中身が変わりません。実行していません。', 'no-match');
+  }
+  return { a, relative: r.relative, absolute: r.absolute, before, after, count };
+}
 
 /**
  * 置き換えの本体。String.prototype.replace は newText の `$&` などを展開してしまうので使わない（文字どおり入れる）。
@@ -530,7 +555,7 @@ export const deleteFileTool: ToolSpec = {
     required: ['path'],
   },
   async preview(args, ctx): Promise<ToolPreview | undefined> {
-    const a = deleteArgs.safeParse(args);
+    const a = deleteArgs.safeParse(dropNulls(args));
     if (!a.success) return undefined;
     const r = await ctx.workspace.resolve(a.data.path, 'write');
     if (!r.ok || !r.exists) return undefined;
