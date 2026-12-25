@@ -98,6 +98,8 @@ export type SessionOptions = {
   /** 閉じ込めの中で、既定の場所に加えて書き込みを許す場所（worktree の元の .git など）。 */
   sandboxExtraWrite?: string[];
   projectInstructions?: string;
+  /** プロジェクトの資料（renderProjectFiles で書き出したもの）。 */
+  projectFiles?: string;
   conversationInstructions?: string;
   /**
    * 続きから始める場合の、これまでの生の記録（保存した会話から toTranscript で作る）。
@@ -1188,6 +1190,7 @@ export class Session {
       toolsMode: base.toolsMode,
       instructions: base.instructions,
       projectInstructions: this.opts.projectInstructions,
+      projectFiles: this.opts.projectFiles,
       conversationInstructions: this.opts.conversationInstructions,
       git: base.git,
       ...(this.compaction ? { digest: renderDigest(this.compaction.digest) } : {}),

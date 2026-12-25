@@ -26,8 +26,8 @@
     <ulid>.files/                   # その会話の添付
   projects/
     <ulid>/
-      project.json
-      files/                        # 資料
+      project.json                  # プロジェクト（下の「プロジェクト」）。0600、原子的に書き直す
+      files/                        # 資料のコピー。<ULID>.<拡張子>
   backups/
     <runId>/
       journal.json
@@ -131,6 +131,61 @@ type FilePart = {
 - 作業の会話（`kind: "agent"`）の利用者の発言も `file` のパートを持てる（P8b、2026-12-24）。形は同じ。
   作業フォルダのファイルを付けたときは、`name` を作業フォルダからの相対パス（区切りは `/`）にする。
   実体の置き場と `dataRef` の規則は変えない（実体のファイル名は ULID のまま）。作業の会話では、今のところ `image` のパートは作らない。
+
+### プロジェクト（2026-12-25、P8c）
+
+`projects/<ULID>/project.json` に1つずつ。資料の実体は同じフォルダの `files/` へコピーする（権限 0600。元を消しても壊れない）。
+
+```ts
+type Project = {
+  schemaVersion: 1;
+  id: string;                 // ULID。フォルダ名と同じ
+  name: string;               // 1〜100文字。ほかのプロジェクトと重ならない（大文字小文字・全角半角をそろえて比べる）。CLI で名前で選ぶため
+  description: string;        // 2000文字まで
+  instructions: string;       // このプロジェクト専用の指示。32KB まで
+  workspace: string | null;   // 既定の作業フォルダ（実体パス）。新しい作業の既定にするだけ
+  defaults: {
+    endpointId?: string;      // 新しい会話を始めるときの接続先とモデル
+    model?: string;
+    permissionMode?: "ask" | "autoEdit" | "full";    // 新しい作業の権限の初期値（config の agent.permissionMode と同じ値）
+  };
+  attachments: ProjectFile[]; // 資料。並びは付けた順（送る順でもある）
+  createdAt: string; updatedAt: string;
+};
+
+type ProjectFile = {
+  id: string;                 // ULID
+  name: string;               // 付けたときのファイル名（表示用）
+  kind: "text";               // P8c はテキストだけ。"image" / "link" は後で足す
+  mimeType: string;
+  storedPath: string;         // "files/<id>.<拡張子>"。プロジェクトのフォルダからの相対パス
+  bytes: number;
+  addedAt: string;
+  includeByDefault: boolean;  // そのプロジェクトの会話へ自動で入れるか
+};
+```
+
+- 知らない項目・知らない `kind` の資料は、消さずに残す（知らない `kind` は送らない）。`schemaVersion` が新しければ読むだけにする。
+- `storedPath` は**必ず `files/` で始まり**、`..` や区切り文字を含まない。読むときも確かめ、外れていれば読まない。
+- 資料は100件まで。1つの大きさの上限は `attachments.maxFileMB`（チャットの添付と同じ）。テキストとして読めるものだけ付けられる。
+- 仕様の初版にあった `defaults.temperature` は入れない（画面に出す予定が無いため）。後で足しても、知らない項目を残す規則で前の版を壊さない。
+- 会話がどのプロジェクトに入っているかは、会話の見出しの `projectId` が正本（プロジェクト側に会話の一覧は持たない）。
+  見出しを書き直すだけで移せる（`06-work-and-code.md`）。
+
+プロジェクトのゴミ箱:
+
+```
+trash/projects/<ULID>/
+  project.json
+  files/
+  deleted.json          # { deletedAt, conversationIds: [...] } 一緒に移した会話
+```
+
+- プロジェクトをゴミ箱へ移すと、`projectId` がそれを指す会話も一緒に `trash/conversations/` へ移す
+  （会話の `deleted.json` には `projectId` も書く）。
+- プロジェクトを戻すと、一緒に移した会話のうち、まだゴミ箱にあるものも戻す（同じ ID が既にあるものは戻さない）。
+- 会話だけを先に戻してもよい。その会話は、プロジェクトが戻るまで「プロジェクト無し」として扱う（`projectId` は消さない）。
+- 30日で消えるのは会話と同じ。
 
 ## 書き込みの規則
 

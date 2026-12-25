@@ -57,6 +57,8 @@ export type PromptContext = {
   toolsMode: ToolsMode;
   instructions: LoadedInstruction[];
   projectInstructions?: string;
+  /** プロジェクトの資料（renderProjectFiles で書き出したもの）。 */
+  projectFiles?: string;
   conversationInstructions?: string;
   git?: { isRepo: boolean; branch?: string };
   /**
@@ -100,6 +102,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.projectInstructions?.trim()) {
     parts.push(`--- プロジェクトの指示 ---\n${ctx.projectInstructions}\n--- ここまで ---`);
   }
+  if (ctx.projectFiles) parts.push(ctx.projectFiles);
   if (ctx.conversationInstructions?.trim()) {
     parts.push(`--- この会話の指示 ---\n${ctx.conversationInstructions}\n--- ここまで ---`);
   }

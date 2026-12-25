@@ -150,6 +150,8 @@ export type TrashedConversation = {
   title: string;
   kind: ConversationKind | null;
   messageCount: number;
+  /** プロジェクトと一緒にゴミ箱へ移したもの。 */
+  withProject: boolean;
   /** 消した時刻。印が読めなければ null（自動では消えない）。 */
   deletedAt: string | null;
   /** 自動で消える時刻。 */
@@ -447,6 +449,13 @@ export class Conversation {
     return null;
   }
 
+  /** プロジェクトへ移す・外す（06-work-and-code.md）。次の送信から、そのプロジェクトの指示と資料が効く。 */
+  async setProject(projectId: string | null): Promise<void> {
+    this.assertWritable();
+    this.header.projectId = projectId;
+    await this.saveHeader();
+  }
+
   async updateSettings(patch: ConversationSettings): Promise<void> {
     this.assertWritable();
     this.header.settings = { ...this.header.settings, ...patch };
@@ -676,6 +685,7 @@ export class ConversationStore {
     kind: ConversationKind;
     workspace: string | null;
     settings?: ConversationSettings;
+    projectId?: string | null;
   }): Promise<Conversation> {
     const now = new Date().toISOString();
     const header: ConversationHeader = {
@@ -685,7 +695,7 @@ export class ConversationStore {
       title: '',
       titleSource: 'auto',
       workspace: init.workspace,
-      projectId: null,
+      projectId: init.projectId ?? null,
       activeLeafId: null,
       messageCount: 0,
       settings: init.settings ?? {},
@@ -818,7 +828,13 @@ export class ConversationStore {
 
   /** 見出しだけを読んで一覧にする。更新の新しい順。 */
   async list(
-    filter: { kind?: ConversationKind; workspace?: string; limit?: number } = {},
+    filter: {
+      kind?: ConversationKind;
+      workspace?: string;
+      /** そのプロジェクトの会話だけ。null ならプロジェクトに入っていない会話だけ。 */
+      projectId?: string | null;
+      limit?: number;
+    } = {},
   ): Promise<{ items: ConversationHeader[]; problems: LoadProblem[] }> {
     const items: ConversationHeader[] = [];
     const problems: LoadProblem[] = [];
@@ -831,6 +847,7 @@ export class ConversationStore {
       const h = normalizeHeader(read.value, id);
       if (filter.kind && h.kind !== filter.kind) continue;
       if (filter.workspace !== undefined && h.workspace !== filter.workspace) continue;
+      if (filter.projectId !== undefined && h.projectId !== filter.projectId) continue;
       items.push(h);
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -840,6 +857,7 @@ export class ConversationStore {
   async latest(filter: {
     kind: ConversationKind;
     workspace?: string;
+    projectId?: string | null;
   }): Promise<ConversationHeader | null> {
     return (await this.list({ ...filter, limit: 1 })).items[0] ?? null;
   }
@@ -847,7 +865,11 @@ export class ConversationStore {
   /**
    * ゴミ箱へ移す。消さない（07-data.md）。30日を過ぎたゴミ箱の会話は、このときに片付ける。
    */
-  async trash(idOrPrefix: string): Promise<{ id: string; messageCount: number; purged: number }> {
+  async trash(
+    idOrPrefix: string,
+    /** 削除の印に書き足すこと（プロジェクトと一緒に移したときの projectId など）。 */
+    mark: Record<string, unknown> = {},
+  ): Promise<{ id: string; messageCount: number; purged: number }> {
     const id = await this.resolveId(idOrPrefix);
     const read = await readJson<Partial<ConversationHeader>>(this.headerPath(id));
     const messageCount = read.status === 'ok' ? (read.value.messageCount ?? 0) : 0;
@@ -866,7 +888,7 @@ export class ConversationStore {
     });
     await writeJsonAtomic(
       path.join(dest, 'deleted.json'),
-      { deletedAt: new Date().toISOString() },
+      { ...mark, deletedAt: new Date().toISOString() },
       FILE_MODE,
     );
     const purged = await this.purgeTrash();
@@ -946,7 +968,9 @@ export class ConversationStore {
       if (!/^[0-9A-Z]{1,40}$/.test(id)) continue;
       const dir = path.join(this.trashDir, id);
       const head = await readJson<Partial<ConversationHeader>>(path.join(dir, `${id}.json`));
-      const mark = await readJson<{ deletedAt?: string }>(path.join(dir, 'deleted.json'));
+      const mark = await readJson<{ deletedAt?: string; projectId?: string }>(
+        path.join(dir, 'deleted.json'),
+      );
       const deletedAt =
         mark.status === 'ok' && typeof mark.value.deletedAt === 'string'
           ? mark.value.deletedAt
@@ -957,6 +981,8 @@ export class ConversationStore {
         title: h?.title ?? '',
         kind: h?.kind ?? null,
         messageCount: h?.messageCount ?? 0,
+        // プロジェクトと一緒にゴミ箱へ移したもの（プロジェクトを戻すと一緒に戻る）
+        withProject: mark.status === 'ok' && typeof mark.value.projectId === 'string',
         deletedAt,
         purgeAt:
           deletedAt === null

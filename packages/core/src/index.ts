@@ -299,6 +299,25 @@ export {
 } from './store/conversations.js';
 export { toApiMessages, toTranscript, resolveImages } from './store/replay.js';
 export {
+  ProjectStore,
+  projectOfConversation,
+  renderProjectFiles,
+  chatSystemPrompt,
+  describeProjectContext,
+  isSafeStoredPath,
+  PROJECT_CONTEXT_BYTES,
+  PROJECT_MAX_FILES,
+  PROJECT_NAME_MAX,
+  PROJECT_DESCRIPTION_MAX,
+  PROJECT_INSTRUCTIONS_MAX_BYTES,
+  type Project,
+  type ProjectFile,
+  type ProjectDefaults,
+  type ProjectPatch,
+  type ProjectContext,
+  type TrashedProject,
+} from './store/projects.js';
+export {
   classifyAttachment,
   cleanAttachmentName,
   cleanAttachmentPath,
