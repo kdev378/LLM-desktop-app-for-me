@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Akari のアイコン: ガスコンロの五徳に載った鍋と、その下で燃える青い火（docs/spec/09-security.md「P9 で決めたこと」）。
+       小さく表示しても鍋と火の形が分かるよう、細い線は使わない。PNG は tools/icon.mjs で作る。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4fafd"/>
+      <stop offset="1" stop-color="#d4e7f0"/>
+    </linearGradient>
+    <linearGradient id="stove" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#36505c"/>
+      <stop offset="1" stop-color="#22343d"/>
+    </linearGradient>
+    <linearGradient id="pot" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2f6a82"/>
+      <stop offset="0.28" stop-color="#4b8ba4"/>
+      <stop offset="0.6" stop-color="#3f7c94"/>
+      <stop offset="1" stop-color="#285e74"/>
+    </linearGradient>
+    <linearGradient id="lid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5d9ab2"/>
+      <stop offset="1" stop-color="#3f7c94"/>
+    </linearGradient>
+    <linearGradient id="flame" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#1a58c4"/>
+      <stop offset="0.5" stop-color="#2f86e8"/>
+      <stop offset="1" stop-color="#6ab8ff"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#8fd0ff"/>
+      <stop offset="1" stop-color="#dcf1ff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7fc0ff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7fc0ff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="base">
+      <rect x="64" y="64" width="896" height="896" rx="200"/>
+    </clipPath>
+  </defs>
+
+  <!-- 下地（角の丸い四角）と、下側のコンロの天板 -->
+  <g clip-path="url(#base)">
+    <rect x="64" y="64" width="896" height="896" fill="url(#bg)"/>
+    <rect x="64" y="818" width="896" height="150" fill="url(#stove)"/>
+    <rect x="64" y="818" width="896" height="10" fill="#4d6b78"/>
+  </g>
+
+  <!-- 湯気 -->
+  <g fill="none" stroke="#9cc3d4" stroke-width="30" stroke-linecap="round">
+    <path d="M436 236 q-30 -36 0 -72 q30 -36 0 -72"/>
+    <path d="M588 236 q-30 -36 0 -72 q30 -36 0 -72"/>
+  </g>
+
+  <!-- 火の照り返し -->
+  <ellipse cx="512" cy="724" rx="270" ry="110" fill="url(#glow)"/>
+
+  <!-- バーナー -->
+  <rect x="314" y="794" width="396" height="30" rx="15" fill="#1d282e"/>
+
+  <!-- 青い火（外炎と内炎） -->
+  <path fill="url(#flame)" d="M360 800 Q334 800 334 774 C336.4 733.3 367.6 722.2 382 700 C391.8 714.4 412.9 721.6 414.5 748 C416.1 701.8 437.3 689.2 447 664 C456.8 689.2 477.9 701.8 479.5 748 C481.1 691.9 502.3 676.6 512 646 C521.8 676.6 542.9 691.9 544.5 748 C546.1 701.8 567.3 689.2 577 664 C586.8 689.2 607.9 701.8 609.5 748 C611.1 721.6 632.3 714.4 642 700 C656.4 722.2 687.6 733.3 690 774 Q690 800 664 800 Z"/>
+  <path fill="url(#core)" d="M408 796 Q392 796 392 780 C393.8 763.5 417.2 759 428 750 C434.9 757.8 449.9 761.7 451 776 C452.2 749.6 467.1 742.4 474 728 C479.7 742.4 492.1 749.6 493 776 C494 743 506.3 734 512 716 C517.7 734 530.1 743 531 776 C532 749.6 544.3 742.4 550 728 C556.9 742.4 571.9 749.6 573 776 C574.2 761.7 589.1 757.8 596 750 C606.8 759 630.2 763.5 632 780 Q632 796 616 796 Z"/>
+
+  <!-- 五徳（鍋を載せる台） -->
+  <g fill="#2a3940">
+    <rect x="228" y="620" width="568" height="30" rx="15"/>
+    <rect x="252" y="630" width="30" height="190" rx="10"/>
+    <rect x="742" y="630" width="30" height="190" rx="10"/>
+  </g>
+
+  <!-- 鍋の取っ手 -->
+  <g fill="#285e74">
+    <rect x="160" y="420" width="130" height="48" rx="24"/>
+    <rect x="734" y="420" width="130" height="48" rx="24"/>
+  </g>
+  <!-- 鍋の胴 -->
+  <path d="M256 380 H768 V566 Q768 622 712 622 H312 Q256 622 256 566 Z" fill="url(#pot)"/>
+  <rect x="300" y="414" width="34" height="164" rx="17" fill="#ffffff" opacity="0.16"/>
+  <!-- 鍋のふた -->
+  <path d="M236 386 C262 322 384 298 512 298 C640 298 762 322 788 386 Z" fill="url(#lid)"/>
+  <path d="M300 352 C340 326 420 314 500 312" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="16" stroke-linecap="round"/>
+  <rect x="228" y="372" width="568" height="32" rx="16" fill="#2f6a82"/>
+  <rect x="470" y="252" width="84" height="54" rx="22" fill="#285e74"/>
+</svg>

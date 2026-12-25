@@ -5,3 +5,6 @@ dist/
 .akari-test-home/
 coverage/
 akari-verify-report.txt
+
+# 配布物（tools/dist.mjs）
+dist-app/

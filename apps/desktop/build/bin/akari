@@ -1,0 +1,18 @@
+#!/bin/sh
+# Akari の CLI。アプリに入っている Node で動かす（docs/spec/09-security.md「P9 で決めたこと」）。
+# 設定画面の「ターミナル」から、このファイルへのリンクを置く。
+self="$0"
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+bin_dir=$(cd "$(dirname "$self")" && pwd)
+res_dir=$(dirname "$bin_dir")
+case "$(uname -s)" in
+  Darwin) exe="$res_dir/../MacOS/Akari" ;;
+  *) exe="$res_dir/../akari-desktop" ;;
+esac
+ELECTRON_RUN_AS_NODE=1 exec "$exe" "$res_dir/app/node_modules/@akari/cli/dist/index.js" "$@"

@@ -1,0 +1,54 @@
+# インストーラを作る（docs/spec/09-security.md「P9 で決めたこと」）。
+# 手で動かす: GitHub の「Actions」→「インストーラを作る」→「Run workflow」。
+# できたものは、その実行の画面の「Artifacts」から落とせる（Releases には出さない。保存は30日）。
+# 署名はしない（v1 の方針）。開くときの警告と回避は README の「インストール」に書いてある。
+name: インストーラを作る
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux（AppImage / deb）
+            artifact: akari-linux
+            files: |
+              dist-app/out/*.AppImage
+              dist-app/out/*.deb
+          - os: windows-latest
+            label: Windows（インストーラ）
+            artifact: akari-windows
+            files: dist-app/out/*.exe
+          - os: macos-latest
+            label: macOS（Apple Silicon / Intel）
+            artifact: akari-macos
+            files: dist-app/out/*.dmg
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # 組み立て → 部品を集める → 第三者の表示 → 包む（tools/dist.mjs）
+      - run: pnpm dist
+        env:
+          AKARI_COMMIT: ${{ github.sha }}
+          # 署名の証明書を探しに行かない（v1 は署名しない）
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          retention-days: 30
