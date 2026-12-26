@@ -170,6 +170,31 @@ export class ChangeJournal {
     return change;
   }
 
+  /**
+   * 書き込みに失敗したときに呼ぶ。途中まで書かれていたら、控えから元に戻してから控えを捨てる
+   * （新しく作るはずだったファイルは消す）。記録には残さない。
+   * 元に戻せなかったときは控えを残し、その場所を返す（黙って消さない）。
+   */
+  async rollback(pending: PendingChange): Promise<string | null> {
+    try {
+      const now = await sha256OfFile(pending.absolute);
+      if (now !== pending.beforeSha256) {
+        if (pending.backupPath) {
+          await fs.copyFile(path.join(this.dir, pending.backupPath), pending.absolute);
+        } else if (pending.beforeSha256 === null) {
+          await fs.rm(pending.absolute, { force: true });
+        }
+      }
+    } catch (err) {
+      const kept = pending.backupPath ? path.join(this.dir, pending.backupPath) : null;
+      return kept
+        ? `元に戻せませんでした（${(err as Error).message}）。元の中身は ${kept} に残しています。`
+        : `作りかけのファイルを消せませんでした（${(err as Error).message}）: ${pending.relative}`;
+    }
+    await this.discard(pending);
+    return null;
+  }
+
   /** 書き込みに失敗したときに呼ぶ。取ったバックアップを捨て、記録に残さない。 */
   async discard(pending: PendingChange): Promise<void> {
     if (pending.backupPath) {

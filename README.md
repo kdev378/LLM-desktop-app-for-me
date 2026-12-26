@@ -66,6 +66,13 @@ Akari はまだ署名をしていません（証明書が有料のため）。�
   （ダウンロードしたものに付く「隔離」の印を外すだけです。アプリの中身は変わりません）
 - **Linux（AppImage）**: 開けないときは、ファイルに実行の許可を付けます（`chmod +x Akari-*.AppImage`）。
 
+**落としたものが改ざんされていないか確かめる**: 署名の代わりに、配布物と一緒に `SHA256SUMS-<OS>.txt` を置いています
+（GitHub の Actions の実行画面の「Summary」にも同じ値が出ます）。落としたファイルの値を出して、同じなら作ったときのままです。
+
+- Windows（PowerShell）: `Get-FileHash .\Akari-*.exe -Algorithm SHA256`
+- macOS: `shasum -a 256 Akari-*.dmg`
+- Linux: 同じフォルダで `sha256sum -c SHA256SUMS-linux.txt`（「OK」と出れば同じ）
+
 ### 最初の起動
 
 1. 起動すると「接続先がありません」と出ます。**「設定」→「接続先」**で、使っている LLM サーバの URL を足します

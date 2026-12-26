@@ -387,11 +387,9 @@ export const writeFileTool: ToolSpec = {
       r.absolute,
     );
     try {
-      await fs.mkdir(path.dirname(r.absolute), { recursive: true });
-      await fs.writeFile(r.absolute, a.content, 'utf8');
+      await ctx.workspace.writeFile(r.absolute, a.content);
     } catch (err) {
-      await ctx.journal.discard(pending);
-      return denied(`書き込みに失敗しました: ${(err as Error).message}`, 'failed');
+      return denied(await writeFailed(ctx, pending, err), 'failed');
     }
     const change = await ctx.journal.commit(pending);
     const lines = a.content.split('\n').length;
@@ -448,10 +446,9 @@ export const editFileTool: ToolSpec = {
 
     const pending = await ctx.journal.before(ctx.callId, 'modify', r.relative, r.absolute);
     try {
-      await fs.writeFile(r.absolute, after, 'utf8');
+      await ctx.workspace.writeFile(r.absolute, after);
     } catch (err) {
-      await ctx.journal.discard(pending);
-      return denied(`書き込みに失敗しました: ${(err as Error).message}`, 'failed');
+      return denied(await writeFailed(ctx, pending, err), 'failed');
     }
     const change = await ctx.journal.commit(pending);
     return {
@@ -462,6 +459,19 @@ export const editFileTool: ToolSpec = {
     };
   },
 };
+
+/** 書き込みに失敗したとき。途中まで書かれていれば元に戻し、何が起きたかを返す。 */
+async function writeFailed(
+  ctx: ToolContext,
+  pending: Awaited<ReturnType<ToolContext['journal']['before']>>,
+  err: unknown,
+): Promise<string> {
+  const problem = await ctx.journal.rollback(pending);
+  return (
+    `書き込みに失敗しました: ${(err as Error).message}` +
+    (problem ? `\n${problem}` : '（ファイルは元のままです）')
+  );
+}
 
 /**
  * edit_file の下ごしらえ（検査・事前の確認・差分・実行で共通）。断るときは ToolResult、通るときは書き込む中身。

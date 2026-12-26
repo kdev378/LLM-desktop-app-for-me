@@ -454,3 +454,37 @@ test('read_file は既定で400行まで。続きの読み方（offset）を添�
   const next = await c.tool('read_file').run({ path: 'long.txt', offset: 401 }, c.make());
   assert.match(next.content, /  401\| line 401/);
 });
+
+test('書き込みが途中で失敗したら、控えから元に戻し、控えを捨てる。新しく作りかけたファイルは消す', async () => {
+  const c = await ctx({ 'a.txt': '元の中身\n' });
+  const abs = path.join(c.root, 'a.txt');
+  const pending = await c.journal.before('c1', 'modify', 'a.txt', abs);
+  await fs.writeFile(abs, '元の中'); // 途中まで書かれた状態
+  assert.equal(await c.journal.rollback(pending), null);
+  assert.equal(await fs.readFile(abs, 'utf8'), '元の中身\n');
+  assert.equal(c.journal.changedFiles().length, 0, '記録には残さない');
+
+  const created = path.join(c.root, 'new.txt');
+  const p2 = await c.journal.before('c2', 'create', 'new.txt', created);
+  await fs.writeFile(created, '作りか');
+  assert.equal(await c.journal.rollback(p2), null);
+  await assert.rejects(fs.stat(created), '作りかけは消す');
+});
+
+test(
+  'write_file が書けなかったら、ファイルは元のままだと伝える',
+  { skip: process.getuid?.() === 0 ? 'root では書き込み禁止が効かないため' : false },
+  async () => {
+    const c = await ctx({ 'ro/a.txt': '元の中身\n' });
+    // フォルダに書けないので、一時ファイルを作れずに失敗する
+    await fs.chmod(path.join(c.root, 'ro'), 0o555);
+    try {
+      const r = await c.tool('write_file').run({ path: 'ro/a.txt', content: '新しい' }, c.make());
+      assert.equal(r.ok, false);
+      assert.match(r.content, /書き込みに失敗しました.*（ファイルは元のままです）/);
+      assert.equal(await fs.readFile(path.join(c.root, 'ro', 'a.txt'), 'utf8'), '元の中身\n');
+    } finally {
+      await fs.chmod(path.join(c.root, 'ro'), 0o755);
+    }
+  },
+);

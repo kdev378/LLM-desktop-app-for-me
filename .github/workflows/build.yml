@@ -24,14 +24,19 @@ jobs:
             files: |
               dist-app/out/*.AppImage
               dist-app/out/*.deb
+              dist-app/out/SHA256SUMS-*.txt
           - os: windows-latest
             label: Windows（インストーラ）
             artifact: akari-windows
-            files: dist-app/out/*.exe
+            files: |
+              dist-app/out/*.exe
+              dist-app/out/SHA256SUMS-*.txt
           - os: macos-latest
             label: macOS（Apple Silicon / Intel）
             artifact: akari-macos
-            files: dist-app/out/*.dmg
+            files: |
+              dist-app/out/*.dmg
+              dist-app/out/SHA256SUMS-*.txt
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

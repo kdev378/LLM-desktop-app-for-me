@@ -94,11 +94,14 @@ export async function applyContent(
     r.absolute,
   );
   try {
-    await fs.mkdir(path.dirname(r.absolute), { recursive: true });
-    await fs.writeFile(r.absolute, content, 'utf8');
+    await workspace.writeFile(r.absolute, content);
   } catch (err) {
-    await journal.discard(pending);
-    throw new AkariError('apply.failed', `書き込みに失敗しました: ${(err as Error).message}`);
+    const problem = await journal.rollback(pending);
+    throw new AkariError(
+      'apply.failed',
+      `書き込みに失敗しました: ${(err as Error).message}` +
+        (problem ? `\n${problem}` : '（ファイルは元のままです）'),
+    );
   }
   await journal.commit(pending);
   return journal.changedFiles();

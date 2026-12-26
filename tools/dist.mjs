@@ -13,6 +13,7 @@
  * 署名はしない（v1 の方針）。macOS は ad-hoc 署名（証明書なしの署名。Apple Silicon で起動するのに要る）だけ行う。
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -216,3 +217,24 @@ const targets =
 const files = await build({ targets, config, publish: 'never' });
 step('できたもの');
 for (const f of files) console.log(`  ${path.relative(repo, f)}`);
+
+// 改ざんされていないかを確かめるための値（SHA-256）。署名しない代わりに、配布物と一緒に出す（README「インストール」）。
+// 形は sha256sum -c でそのまま確かめられるもの。GitHub Actions では実行の画面（Summary）にも出す
+if (!dirOnly) {
+  const installers = files.filter((f) => /\.(exe|dmg|AppImage|deb)$/.test(f));
+  const lines = installers.map((f) => {
+    const hash = createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+    return `${hash}  ${path.basename(f)}`;
+  });
+  const name = `SHA256SUMS-${platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : 'linux'}.txt`;
+  const sums = path.join(out, 'out', name);
+  fs.writeFileSync(sums, lines.join('\n') + '\n');
+  step(`確かめるための値（${path.relative(repo, sums)}）`);
+  for (const l of lines) console.log(`  ${l}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### SHA-256（${name}）\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n`,
+    );
+  }
+}

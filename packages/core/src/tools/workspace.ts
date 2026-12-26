@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { randomBytes } from 'node:crypto';
 import { akariHome } from '../util/paths.js';
 
 /**
@@ -184,6 +185,64 @@ export class Workspace {
       relative: relative === '' ? '.' : relative,
       exists: resolved.exists,
     };
+  }
+
+  /**
+   * resolve で確かめたファイルへ書く（docs/spec/05-agent.md「書き込みの仕方」、2026-12-26）。
+   * 同じフォルダの一時ファイルに書き終えてから差し替える。途中で失敗しても、半分だけ書かれたファイルは表に出ない。
+   * 差し替える直前に、フォルダがすり替わって作業フォルダの外を指していないかを確かめ直す（確かめてから書くまでのすき間を狭める）。
+   * 元のファイルの権限（実行できる等）は引き継ぐ。ファイルの実体は新しくなるので、ハードリンクは切れる。
+   */
+  async writeFile(absolute: string, content: string): Promise<void> {
+    const dir = path.dirname(absolute);
+    await fs.mkdir(dir, { recursive: true });
+    const dirReal = await fs.realpath(dir);
+    const assertInside = async () => {
+      const now = await fs.realpath(dir);
+      if (now !== dirReal || !isInsideOrSame(this.root, now)) {
+        throw new Error(
+          '書き込み先のフォルダが途中で変わりました（作業フォルダの外を指しています）',
+        );
+      }
+      const st = await fs.lstat(absolute).catch(() => null);
+      if (st?.isSymbolicLink()) {
+        throw new Error('書き込み先が途中でリンクに変わりました');
+      }
+      return st;
+    };
+    const existing = await assertInside();
+    // 差し替えなら書き込み禁止のファイルも置き換えられてしまう。直接書いていたときと同じく、書けないファイルは断る
+    if (existing) await fs.access(absolute, fs.constants.W_OK);
+    const mode = existing ? existing.mode & 0o7777 : 0o666;
+    const tmp = path.join(
+      dir,
+      `.${path.basename(absolute)}.akari-${randomBytes(4).toString('hex')}.tmp`,
+    );
+    try {
+      // wx: 既にあれば失敗する（同じ名前のリンクを置かれても、その先へは書かない）
+      const handle = await fs.open(tmp, 'wx', mode);
+      try {
+        await handle.writeFile(content, 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      if (existing) await fs.chmod(tmp, mode).catch(() => undefined);
+      await assertInside();
+      try {
+        await fs.rename(tmp, absolute);
+      } catch (err) {
+        // Windows では、他のプログラムが開いているファイルへは差し替えられない。そのときは直接書く
+        // （失敗したら、呼び出し側が控えから元に戻す）
+        const code = (err as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) {
+          throw err;
+        }
+        await fs.writeFile(absolute, content, 'utf8');
+      }
+    } finally {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+    }
   }
 
   private checkRules(relative: string, mode: AccessMode, real: string): ResolveDenied | null {

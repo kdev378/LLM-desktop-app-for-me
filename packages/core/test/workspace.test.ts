@@ -221,3 +221,45 @@ test('ファイルは作業フォルダにできない', async () => {
     /ディレクトリではありません/,
   );
 });
+
+// ---------------- 書き込みの仕方（2026-12-26） ----------------
+
+test('書き込みは差し替えで行い、一時ファイルを残さず、元の権限を引き継ぐ', async () => {
+  const { root, ws } = await sandbox();
+  const file = path.join(root, 'src', 'run.sh');
+  await fs.writeFile(file, 'echo old\n', { mode: 0o755 });
+  await ws.writeFile(file, 'echo new\n');
+  assert.equal(await fs.readFile(file, 'utf8'), 'echo new\n');
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(file)).mode & 0o777, 0o755, '実行できるまま');
+  }
+  assert.deepEqual(
+    (await fs.readdir(path.join(root, 'src'))).filter((n) => n.includes('akari-')),
+    [],
+    '一時ファイルが残らない',
+  );
+});
+
+test('確かめた後にフォルダが外へのリンクにすり替わったら、書かずに断る', async () => {
+  const { root, outside, ws } = await sandbox();
+  await fs.mkdir(path.join(root, 'sub'));
+  const r = await ws.resolve('sub/x.txt', 'write');
+  assert.ok(r.ok);
+  // 確かめた直後に、sub を作業フォルダの外を指すリンクに差し替える（裏で動くプログラムの再現）
+  await fs.rm(path.join(root, 'sub'), { recursive: true });
+  await fs.symlink(outside, path.join(root, 'sub'));
+  await assert.rejects(ws.writeFile(r.ok ? r.absolute : '', '乗っ取り'), /途中で変わりました/);
+  assert.deepEqual((await fs.readdir(outside)).sort(), ['secret.txt'], '外には何も書かれない');
+});
+
+test(
+  '書き込み禁止のファイルは、差し替えでも置き換えない',
+  { skip: process.getuid?.() === 0 ? 'root では書き込み禁止が効かないため' : false },
+  async () => {
+    const { root, ws } = await sandbox();
+    const file = path.join(root, 'src', 'locked.txt');
+    await fs.writeFile(file, '守る\n', { mode: 0o444 });
+    await assert.rejects(ws.writeFile(file, '上書き'));
+    assert.equal(await fs.readFile(file, 'utf8'), '守る\n');
+  },
+);
