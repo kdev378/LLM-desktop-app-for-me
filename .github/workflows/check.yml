@@ -1,0 +1,48 @@
+# 変更のたびに確かめる（docs/testing.md）。push と pull request で動く。
+# 組み立て・型の検査・書式・自動テスト・デスクトップを実際に起動する試験（Linux・画面なし）。
+# インストーラは作らない（それは build.yml を手で動かす）。
+name: 確かめる
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 組み立て・型・書式・テスト（Linux）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      # コマンドの閉じ込め（bubblewrap）と Electron の閉じ込めは、利用者の名前空間を使う。
+      # Ubuntu 24.04 は既定でそれを AppArmor で塞いでいるので、この試験の機械でだけ開ける
+      - name: 閉じ込めの準備
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm format:check
+      - run: pnpm test
+        env:
+          GIT_AUTHOR_NAME: akari-ci
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: akari-ci
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+      - name: デスクトップを起動する試験
+        working-directory: apps/desktop
+        run: xvfb-run -a node --run test:e2e
