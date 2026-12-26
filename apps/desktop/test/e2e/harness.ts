@@ -203,6 +203,20 @@ export async function makeHome(
   return home;
 }
 
+/**
+ * 外のブラウザで開くリンク（shell.openExternal）を、試験では本当に開かないための xdg-open。
+ * 本物を使うと、CI の機械ではブラウザが立ち上がったまま残り、試験のプロセスが終わらなくなった。
+ * Linux の Electron は PATH の xdg-open を呼ぶので、何もしないものを先に置く。
+ */
+let opener: string | null = null;
+async function noopOpener(): Promise<string> {
+  if (opener) return opener;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'akari-e2e-bin-'));
+  await fs.writeFile(path.join(dir, 'xdg-open'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  opener = dir;
+  return dir;
+}
+
 export async function launch(
   home: string,
   extraEnv: Record<string, string> = {},
@@ -214,7 +228,12 @@ export async function launch(
   const app = await _electron.launch({
     executablePath: ELECTRON,
     args,
-    env: { ...process.env, ...extraEnv, AKARI_HOME: home } as Record<string, string>,
+    env: {
+      ...process.env,
+      PATH: `${await noopOpener()}${path.delimiter}${process.env.PATH ?? ''}`,
+      ...extraEnv,
+      AKARI_HOME: home,
+    } as Record<string, string>,
     timeout: 30_000,
   });
   // 生成の始まった直後に閉じると、まれに Electron が終わらないことがある（試験の道具が
