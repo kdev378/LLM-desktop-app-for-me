@@ -42,6 +42,23 @@ function lastSystem(server: FakeServer): string {
   return first?.role === 'system' ? String(first.content) : '';
 }
 
+/**
+ * 送って、その発言がサーバへ届いてから、届いたシステムプロンプトを返す。
+ * 送った直後は応答の吹き出しが先に出るので、それを待つだけでは前の送信の中身を見てしまう（CI の遅い機械で起きた）。
+ */
+async function sendAndCapture(page: Page, server: FakeServer, text: string): Promise<string> {
+  await sendMessage(page, text);
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    const lastUser = [...server.lastMessages].reverse().find((m) => m.role === 'user');
+    if (String(lastUser?.content ?? '').includes(text)) break;
+    if (Date.now() > deadline) throw new Error(`「${text}」がサーバへ届きませんでした`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  await page.locator('.composer textarea:not([disabled])').waitFor();
+  return lastSystem(server);
+}
+
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
@@ -115,10 +132,7 @@ test('プロジェクト: 指示と資料が中の会話に送るたびに入る
     await screen.getByText(/指示あり · 資料 0 件/).waitFor();
     await chatRow.locator('.convitem').click();
     await page.getByText(/プロジェクト「調べもの」: 指示あり · 資料 0 件/).waitFor();
-    await sendMessage(page, '二回目');
-    await page.locator('.msg-assistant').nth(1).waitFor();
-    await page.locator('.composer textarea:not([disabled])').waitFor();
-    system = lastSystem(server);
+    system = await sendAndCapture(page, server, '二回目');
     assert.match(system, /です・ます/);
     assert.doesNotMatch(system, /資料の中身 ABC/);
 
@@ -129,10 +143,7 @@ test('プロジェクト: 指示と資料が中の会話に送るたびに入る
       .click();
     await page.getByRole('main', { name: '新しい会話' }).waitFor();
     assert.equal(await page.locator('.chat-project').count(), 0);
-    await sendMessage(page, 'そとの会話');
-    await page.locator('.msg-assistant').first().waitFor();
-    await page.locator('.composer textarea:not([disabled])').waitFor();
-    assert.doesNotMatch(lastSystem(server), /です・ます/);
+    assert.doesNotMatch(await sendAndCapture(page, server, 'そとの会話'), /です・ます/);
     const outsideRow = nav.locator('.convrow', { hasText: 'そとの会話' });
     await outsideRow.getByRole('button', { name: /の操作$/ }).click();
     await outsideRow.getByRole('button', { name: 'プロジェクトへ移す…' }).click();
@@ -142,10 +153,7 @@ test('プロジェクト: 指示と資料が中の会話に送るたびに入る
     await moveDialog.getByRole('button', { name: '移す' }).click();
     await outsideRow.locator('.convitem-project', { hasText: '調べもの' }).waitFor();
     await page.getByText(/プロジェクト「調べもの」: 指示あり/).waitFor();
-    await sendMessage(page, '移したあと');
-    await page.locator('.msg-assistant').nth(1).waitFor();
-    await page.locator('.composer textarea:not([disabled])').waitFor();
-    assert.match(lastSystem(server), /です・ます/);
+    assert.match(await sendAndCapture(page, server, '移したあと'), /です・ます/);
 
     // 保存の形: プロジェクトは projects/<ID>/project.json、会話の見出しに projectId
     const ids = await fs.readdir(path.join(home, 'projects'));

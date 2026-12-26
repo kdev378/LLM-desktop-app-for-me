@@ -137,6 +137,16 @@ test('テキストと画像を付けて送ると、中身が埋め込まれ、�
     await box.fill('');
     await box.press('Enter');
     await page.getByText('2 / 2').first().waitFor();
+    // 枝の表示は送る前に出るので、送り直しがサーバへ届くまで待つ（届く前に見ると、前の送信の中身を見てしまう）
+    const firstText = () =>
+      String(
+        (server.lastMessages.at(-1)?.content as Array<{ text?: string }> | undefined)?.[0]?.text ??
+          '',
+      );
+    for (const deadline = Date.now() + 15_000; !firstText().startsWith('<<<添付ファイル');) {
+      if (Date.now() > deadline) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     const again = server.lastMessages.at(-1)!.content as Array<{ type: string; text?: string }>;
     assert.match(again[0]!.text!, /^<<<添付ファイル: メモ\.txt>>>/);
     assert.equal(again[1]!.type, 'image_url');
