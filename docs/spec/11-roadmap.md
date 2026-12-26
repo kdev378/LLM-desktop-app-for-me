@@ -262,7 +262,7 @@ P3 で外部のエージェントが `full` のまま無人で走らせられる
 - [x] 閉じ込められない環境では、HTTP からの `full` を断る
 - [x] 別の Linux（Muse の VM、bubblewrap 0.9.0）でも `pnpm test:sandbox` と手での確認が通った（2026-10-29）
 - [ ] **macOS（Seatbelt）で同じ確認**（`testing.md` 11-9。規則の組み立ては自動テストで確かめたが、動かしていない。オーナーが macOS の VM で試す予定）
-- [ ] Linux で、一般利用者の権限（root でない）で bubblewrap が動くか（この環境は root）
+- [x] Linux で、一般利用者の権限（root でない）で bubblewrap が動くか（2026-12-26、GitHub Actions の ubuntu-latest で閉じ込めの試験が飛ばされずに通った。Ubuntu 24.04 は AppArmor が利用者の名前空間を塞ぐので、`kernel.apparmor_restrict_unprivileged_userns=0` が要る）
 
 ---
 

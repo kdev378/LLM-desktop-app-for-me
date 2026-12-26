@@ -226,6 +226,7 @@
 | 2026-12-25 | 見直し Round 2（オーナー承認）: 資料と1つの発言の添付は、送る先のモデルの文脈の約25%まで。添付には「添付した時点の中身」と添える | 圧縮で縮まない部分が大きいと、小さいモデルで1手目から溢れる。作業で書き換えた後に古い中身と取り違えないため | `FILE_WINDOW_SHARE` を外す（文脈長を見ずに 128KB / textLimitKB まで） |
 | 2026-12-25 | 見直し Round 2（オーナー承認）: 道具の判定で思考だけで上限に達したら、上限 4096 で1度だけやり直す。それでも判定できなければ覚える | 判定できないまま両対応に固定されるのを減らす。覚えないと実行のたびに判定の待ちが出る | やり直しを外す |
 | 2026-12-25 | 見直し Round 2: 「画像を読める」は接続先ごとのまま（モデルごとにはしない） | 推奨を求められたときに「今のままでもよい」とした項目。設定画面を増やさない | 必要になったら `capabilities.byModel` に持たせる |
+| 2026-12-26 | 外部レビュー（P1〜P3 の7件）を受けて、push と pull request のたびに組み立て・型・書式・自動テスト・デスクトップの起動試験を GitHub Actions で走らせる（`.github/workflows/check.yml`） | 配布前に毎回確かめられるようにする。手元（root）では出ない不具合（Electron の閉じ込めあり・xdg-open あり）も拾える | ワークフローを消す |
 
 ## 9. 今の状態
 
@@ -245,7 +246,7 @@
     `mcp add/list/tools/trust/rm/doctor/serve`、`index …`、`web search/fetch/doctor/enable/disable`、`projects`、`run` / `chat` の `--project`
   - `tools/mock-llm-server.mjs`: 開発用の模擬OpenAI互換サーバ
   - `tools/mock-mcp-server.mjs`: 開発用の模擬MCPサーバ（SDK を使わずに手で話す。stdio / HTTP）
-- 検証済み: 自動テスト476件（core 369 / embed 4 / server 20 / CLI 71 / desktop 12）と、デスクトップを実際に起動する試験39件（Linux・画面なし）。模擬サーバに対する通し動作。
+- 検証済み: 自動テスト476件（core 369 / embed 4 / server 20 / CLI 71 / desktop 12）と、デスクトップを実際に起動する試験39件（Linux・画面なし）。どちらも push のたびに GitHub Actions で走る（root でない利用者で、閉じ込めあり）。模擬サーバに対する通し動作。
   特にパス境界18件、ツール18件、実行ループと取り消し21件、代替方式と両対応20件を重点的に。
 - 実機確認用: `bash tools/verify-local-llm.sh <ベースURL> [モデル...]` で複数モデルを
   比較し、貼れる報告が1ファイルに出る
